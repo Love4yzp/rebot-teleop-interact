@@ -1,6 +1,6 @@
 [project]
 name = "rebot-teleop-interact"
-version = "0.4.0"
+version = "0.5.0"
 description = "Joint-space teleop, recording, show-loop playback, and external-mode handoff workbench for Seeed B601-DM + reBot Arm 102"
 readme = "README.md"
 requires-python = ">=3.10"

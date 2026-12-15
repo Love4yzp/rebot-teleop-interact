@@ -117,7 +117,7 @@ def build_app(cfg: Config | None = None) -> FastAPI:
             controller.request_shutdown()
             thread.join(timeout=5.0)
 
-    app = FastAPI(title="rebot-teleop-interact", version="0.4.0", lifespan=lifespan)
+    app = FastAPI(title="rebot-teleop-interact", version="0.5.0", lifespan=lifespan)
 
     app.add_middleware(
         CORSMiddleware,
