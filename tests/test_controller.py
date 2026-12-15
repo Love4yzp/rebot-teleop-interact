@@ -409,3 +409,49 @@ def test_threaded_http_and_websocket_e2e(tmp_path: Path):
 
         assert client.post("/api/pause").json()["mode"] == "paused"
         assert client.post("/api/resume").json()["mode"] == "standby"
+
+
+def test_loop_counter_progress_and_discard_record(tmp_path: Path):
+    lib = ActionLibrary(tmp_path)
+    act = _make_action(lib, "loop_act", duration=0.06)
+    ctrl = Controller(
+        _make_cfg(
+            tmp_path,
+            mock_slave=True,
+            mock_master=True,
+            transition_time_s=0.04,
+            loop_blend_time_s=0.04,
+        ),
+        lib,
+    )
+    ctrl.probe_hardware_once()
+
+    # Loop playback increments playback_loop_count across wrap-arounds
+    ctrl.start_playback(act.id, mode="loop")
+    snap0 = ctrl.snapshot()
+    assert snap0["mode"] == "transition"
+    assert snap0["transition_progress"] is not None
+    assert snap0["playback_loop_count"] == 1
+
+    assert _step_until(ctrl, lambda: ctrl.mode == "playback", timeout_s=1.0)
+    snap_play = ctrl.snapshot()
+    assert snap_play["playback_elapsed_s"] is not None
+    assert snap_play["playback_duration_s"] is not None
+    assert snap_play["playback_loop_count"] == 1
+
+    assert _step_until(
+        ctrl,
+        lambda: ctrl.mode == "playback" and ctrl.playback_loop_count >= 2,
+        timeout_s=2.0,
+    )
+    assert ctrl.snapshot()["playback_loop_count"] >= 2
+
+    # Discard recording stops without writing a new action
+    ctrl.enter_standby()
+    before_count = len(lib.list())
+    ctrl.start_record("temp_discard")
+    assert _step_until(ctrl, lambda: ctrl.mode == "record", timeout_s=1.5)
+    ctrl.discard_record()
+    assert ctrl.mode == "follow"
+    assert len(lib.list()) == before_count
+

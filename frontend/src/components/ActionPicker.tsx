@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ActionMeta, SettingsState } from "../types";
-import { RecordingRow } from "./RecordingRow";
+import { api } from "../api";
+import type { ActionMeta, PlayMode, SettingsState } from "../types";
+import { LoopIcon, PlayIcon, XIcon } from "./Icons";
+import { fmtDur, RecordingRow } from "./RecordingRow";
+import { useToast } from "./Toaster";
 
 type Sort = "recent" | "name" | "duration";
 
@@ -10,6 +13,7 @@ interface Props {
   selectedIds: string[];
   playDisabled: boolean;
   onToggleSelect: (id: string) => void;
+  onClearSelection: () => void;
   onClose: () => void;
   onChange: () => void;
   onToggleAutoPlay: (id: string) => void;
@@ -21,12 +25,15 @@ export function ActionPicker({
   selectedIds,
   playDisabled,
   onToggleSelect,
+  onClearSelection,
   onClose,
   onChange,
   onToggleAutoPlay,
 }: Props) {
+  const toast = useToast();
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<Sort>("recent");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -48,6 +55,35 @@ export function ActionPicker({
     return xs;
   }, [actions, q, sort]);
 
+  const selectedActions = useMemo(
+    () =>
+      selectedIds
+        .map((id) => actions.find((a) => a.id === id))
+        .filter((a): a is ActionMeta => a != null),
+    [selectedIds, actions],
+  );
+  const totalDur = selectedActions.reduce((s, a) => s + a.duration_s, 0);
+
+  async function handlePlayQueue(mode: PlayMode) {
+    if (selectedActions.length === 0 || playDisabled || busy) return;
+    setBusy(true);
+    try {
+      await api.playQueue(
+        selectedActions.map((a) => a.id),
+        mode,
+      );
+      toast.push(
+        "ok",
+        `平滑启动串联序列（${selectedActions.length} 个动作${mode === "loop" ? " · 循环" : ""}）`,
+      );
+      onClose();
+    } catch (e) {
+      toast.push("err", `串联执行失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="picker-overlay" onClick={onClose} role="presentation">
       <div
@@ -55,6 +91,7 @@ export function ActionPicker({
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
+        aria-label="全部动作库"
       >
         <div className="picker__header">
           <span className="picker__title">全部动作 · {actions.length}</span>
@@ -64,13 +101,14 @@ export function ActionPicker({
             onClick={onClose}
             aria-label="关闭"
           >
-            ✕
+            <XIcon size={15} />
           </button>
         </div>
+
         <div className="picker__toolbar">
           <input
             className="picker__search"
-            placeholder="搜索..."
+            placeholder="按名称搜索动作..."
             value={q}
             onChange={(e) => setQ(e.target.value)}
             autoFocus
@@ -88,6 +126,53 @@ export function ActionPicker({
             ))}
           </div>
         </div>
+
+        {selectedActions.length > 0 && (
+          <div className="queue-bar queue-bar--picker">
+            <div className="queue-bar__chips">
+              {selectedActions.map((a, i) => (
+                <span key={a.id} className="queue-chip-wrap">
+                  <span className="queue-chip">
+                    <b>{i + 1}</b>
+                    <span>{a.name}</span>
+                  </span>
+                  {i < selectedActions.length - 1 && (
+                    <span className="queue-chip__arrow">→</span>
+                  )}
+                </span>
+              ))}
+              <span className="queue-bar__dur">共 {fmtDur(totalDur)}</span>
+            </div>
+            <div className="queue-bar__actions">
+              <button
+                type="button"
+                className="rec-row__btn rec-row__btn--ghost"
+                onClick={onClearSelection}
+              >
+                清空
+              </button>
+              <button
+                type="button"
+                className="rec-row__btn rec-row__btn--loop"
+                disabled={playDisabled || busy}
+                onClick={() => void handlePlayQueue("loop")}
+              >
+                <LoopIcon size={12} />
+                <span>串联循环</span>
+              </button>
+              <button
+                type="button"
+                className="rec-row__btn rec-row__btn--play"
+                disabled={playDisabled || busy}
+                onClick={() => void handlePlayQueue("once")}
+              >
+                <PlayIcon size={11} />
+                <span>串联执行</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="picker__list">
           {visible.length === 0 ? (
             <div className="picker__empty">

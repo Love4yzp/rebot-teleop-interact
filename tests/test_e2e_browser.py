@@ -243,20 +243,20 @@ def test_e2e_external_mode_handoff_and_stop_reclaim(browser, tmp_path: Path) -> 
         with _live_server(cfg) as base_url:
             ctx, page, page_errors = _open_page(browser, base_url)
             try:
-                page.on("dialog", lambda d: d.accept())
                 page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
                 page.get_by_text("外挂扩展模式", exact=True).wait_for(timeout=5000)
 
                 card = page.locator(".ext-mode-card", has_text="语音视觉抓取")
                 card.get_by_role("button", name="切换").click()
+                page.get_by_role("alertdialog").get_by_role("button", name="确认切换").click()
 
                 page.get_by_text("外挂模式运行中：语音视觉抓取").wait_for(timeout=6000)
                 page.get_by_text("外挂模式运行中 · 语音视觉抓取").wait_for(timeout=5000)
-                ext_link = page.get_by_role("link", name="↗ 打开外挂界面")
+                ext_link = page.get_by_role("link", name="打开外挂界面")
                 assert ext_link.get_attribute("href") == f"{stub.base_url}/voice/ui"
                 assert stub.running_by_prefix["voice"] is True
 
-                page.get_by_role("button", name="■ 停止外挂并收回机械臂").click()
+                page.get_by_role("button", name="停止外挂并收回机械臂").click()
                 page.get_by_text("待机就绪", exact=True).wait_for(timeout=6000)
                 assert stub.running_by_prefix["voice"] is False
                 assert page_errors == []
@@ -289,7 +289,6 @@ def test_e2e_multi_tab_ws_sync(browser, tmp_path: Path) -> None:
             ctx_a, page_a, err_a = _open_page(browser, base_url)
             ctx_b, page_b, err_b = _open_page(browser, base_url)
             try:
-                page_a.on("dialog", lambda d: d.accept())
                 page_a.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
                 page_b.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
 
@@ -297,10 +296,11 @@ def test_e2e_multi_tab_ws_sync(browser, tmp_path: Path) -> None:
                 page_a.locator(".ext-mode-card", has_text="语音视觉抓取").get_by_role(
                     "button", name="切换"
                 ).click()
+                page_a.get_by_role("alertdialog").get_by_role("button", name="确认切换").click()
                 page_b.get_by_text("外挂模式运行中：语音视觉抓取").wait_for(timeout=6000)
 
                 # Tab B stops external mode -> Tab A returns to standby automatically via /ws
-                page_b.get_by_role("button", name="■ 停止外挂并收回机械臂").click()
+                page_b.get_by_role("button", name="停止外挂并收回机械臂").click()
                 page_a.get_by_text("待机就绪", exact=True).wait_for(timeout=6000)
                 assert err_a == []
                 assert err_b == []
@@ -334,23 +334,98 @@ def test_e2e_external_mode_503_fail_closed_and_force_reclaim(browser, tmp_path: 
         with _live_server(cfg) as base_url:
             ctx, page, page_errors = _open_page(browser, base_url)
             try:
-                page.on("dialog", lambda d: d.accept())
                 page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
 
                 page.locator(".ext-mode-card", has_text="语音视觉抓取").get_by_role(
                     "button", name="切换"
                 ).click()
+                page.get_by_role("alertdialog").get_by_role("button", name="确认切换").click()
                 page.get_by_text("外挂模式运行中：语音视觉抓取").wait_for(timeout=6000)
 
                 # External status endpoint returns 503 -> normal stop fails closed & stays released
                 stub.fail_status.add("voice")
-                page.get_by_role("button", name="■ 停止外挂并收回机械臂").click()
+                page.get_by_role("button", name="停止外挂并收回机械臂").click()
                 page.locator(".toast", has_text="停止失败").wait_for(timeout=5000)
                 page.get_by_text("外挂模式运行中：语音视觉抓取").wait_for(timeout=3000)
 
                 # Operator confirms external is dead and uses explicit force reclaim
                 page.get_by_role("button", name="强制收回串口").click()
+                page.get_by_role("alertdialog").get_by_role("button", name="确认强制收回").click()
                 page.get_by_text("待机就绪", exact=True).wait_for(timeout=6000)
                 assert page_errors == []
             finally:
                 ctx.close()
+
+
+def test_e2e_device_drawer_safety_confirm_and_unit_toggle(browser, tmp_path: Path) -> None:
+    cfg = _make_e2e_cfg(tmp_path)
+    _seed_action(cfg.recordings_dir, "挥手", duration_s=0.5)
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+
+            # Joint panel defaults to degrees and toggles cleanly to radians
+            page.locator(".joint-bar__value", has_text="°").first.wait_for(timeout=3000)
+            page.get_by_role("button", name="rad", exact=True).click()
+            assert "°" not in page.locator(".joint-bar__value").first.inner_text()
+
+            # Open Device Drawer via header button; disabling safety requires in-app confirmation
+            page.get_by_role("button", name="设备与设置").click()
+            drawer = page.get_by_role("dialog", name="设备控制与设置")
+            drawer.wait_for(timeout=3000)
+
+            drawer.get_by_role("button", name="关闭限速与跳变急停...").click()
+            modal = page.get_by_role("alertdialog")
+            modal.wait_for(timeout=3000)
+            modal.get_by_role("button", name="保持开启").click()
+            page.locator(".foot-bar__safety-badge", has_text="安全保护开启").wait_for(timeout=3000)
+
+            drawer.get_by_role("button", name="关闭限速与跳变急停...").click()
+            page.get_by_role("alertdialog").get_by_role("button", name="确认关闭保护").click()
+            page.locator(".foot-bar__safety-badge", has_text="限速保护已关").wait_for(timeout=3000)
+
+            drawer.get_by_role("button", name="重新开启全部安全保护").click()
+            page.locator(".foot-bar__safety-badge", has_text="安全保护开启").wait_for(timeout=3000)
+            assert page_errors == []
+        finally:
+            ctx.close()
+
+
+def test_e2e_queue_chips_stepper_and_post_record_review(browser, tmp_path: Path) -> None:
+    cfg = _make_e2e_cfg(tmp_path)
+    _seed_action(cfg.recordings_dir, "招手", duration_s=0.35)
+    _seed_action(cfg.recordings_dir, "点头", duration_s=0.35)
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+
+            # Check both actions and verify visual queue chips appear
+            page.locator(".rec-row", has_text="招手").locator(".rec-row__check").click()
+            page.locator(".rec-row", has_text="点头").locator(".rec-row__check").click()
+            qbar = page.locator(".queue-bar")
+            qbar.get_by_text("招手").wait_for(timeout=3000)
+            qbar.get_by_text("点头").wait_for(timeout=3000)
+
+            # Start looped queue playback -> stepper and loop badge appear, Space stops it
+            qbar.get_by_role("button", name="串联循环").click()
+            page.locator(".queue-stepper").wait_for(timeout=5000)
+            page.locator(".loop-badge", has_text="第 1 圈").wait_for(timeout=5000)
+            page.keyboard.press("Space")
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+
+            # Record via R hotkey, stop via Space -> post-record review banner appears
+            page.keyboard.press("r")
+            page.locator(".mode-indicator__title", has_text="录制中").wait_for(timeout=5000)
+            time.sleep(0.25)
+            page.keyboard.press("Space")
+            review = page.locator(".review-banner")
+            review.wait_for(timeout=5000)
+            review.get_by_role("button", name="丢弃重录").click()
+            review.wait_for(state="detached", timeout=5000)
+            assert page_errors == []
+        finally:
+            ctx.close()

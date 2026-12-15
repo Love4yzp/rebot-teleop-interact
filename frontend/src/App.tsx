@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { useWs } from "./useWs";
+import { playCue } from "./sound";
 import type { ActionMeta, ExternalModeStatus, SettingsState } from "./types";
+import { ConfirmProvider } from "./components/ConfirmDialog";
 import { ToastProvider, useToast } from "./components/Toaster";
 import { StatusBanner } from "./components/StatusBanner";
 import { JointPanel } from "./components/JointPanel";
 import { StageMain } from "./components/StageMain";
 import { StatusFoot } from "./components/StatusFoot";
 import { ActionPicker } from "./components/ActionPicker";
+import { DeviceDrawer } from "./components/DeviceDrawer";
 
 const DEFAULT_SETTINGS: SettingsState = {
   auto_play_enabled: false,
@@ -18,7 +21,9 @@ const DEFAULT_SETTINGS: SettingsState = {
 export default function App() {
   return (
     <ToastProvider>
-      <AppInner />
+      <ConfirmProvider>
+        <AppInner />
+      </ConfirmProvider>
     </ToastProvider>
   );
 }
@@ -31,6 +36,8 @@ function AppInner() {
   const [externalModes, setExternalModes] = useState<ExternalModeStatus[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [recentSavedAction, setRecentSavedAction] = useState<ActionMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastModeRef = useRef<string | null>(null);
   const lastExtIdRef = useRef<string | null>(null);
@@ -95,6 +102,12 @@ function AppInner() {
     const prevExt = lastExtIdRef.current;
     lastModeRef.current = snapshot.mode;
     lastExtIdRef.current = snapshot.active_external_mode_id;
+
+    // Audio cue when smooth alignment completes and frame capture starts
+    if (prev === "transition" && snapshot.mode === "record") {
+      playCue("record-start");
+    }
+
     const modeChanged =
       prev != null &&
       prev !== snapshot.mode &&
@@ -105,28 +118,96 @@ function AppInner() {
     }
   }, [snapshot, refresh]);
 
-  // Global Esc hotkey for emergency stop when actively moving or recovering
+  // Global keyboard ergonomics: Esc (E-stop), Space (stop play/record), R (record), T (teleop)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== "Escape" || pickerOpen) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
       const m = snapshot?.mode;
-      if (
+      const isMoving =
         snapshot?.recovering ||
         m === "playback" ||
         m === "transition" ||
         m === "follow" ||
         m === "record" ||
-        m === "return_to_follow"
-      ) {
-        e.preventDefault();
-        void handlePause();
+        m === "return_to_follow";
+
+      // Escape: emergency stop when moving or recovering (takes priority unless modal open)
+      if (e.key === "Escape") {
+        if (pickerOpen || drawerOpen) return;
+        if (isMoving) {
+          e.preventDefault();
+          void handlePause();
+        }
+        return;
+      }
+
+      if (pickerOpen || drawerOpen || !snapshot) return;
+
+      if (e.code === "Space") {
+        if (m === "playback") {
+          e.preventDefault();
+          void api
+            .stopPlay()
+            .then(() => toast.push("info", "已停止执行"))
+            .catch((err) => toast.push("err", String(err)));
+        } else if (m === "record") {
+          e.preventDefault();
+          void api
+            .stopRecord()
+            .then((a) => {
+              playCue("record-stop");
+              setRecentSavedAction(a);
+              toast.push("ok", `已保存「${a.name}」`);
+              void refresh();
+            })
+            .catch((err) => toast.push("err", String(err)));
+        }
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      const canTeleop = snapshot.slave_connected && snapshot.master_connected;
+      if (key === "r" && canTeleop) {
+        if (m === "standby" || m === "follow") {
+          e.preventDefault();
+          void api
+            .startRecord()
+            .then(() => toast.push("info", m === "follow" ? "开始录制" : "平滑对齐主臂后开始录制..."))
+            .catch((err) => toast.push("err", String(err)));
+        } else if (m === "record") {
+          e.preventDefault();
+          void api
+            .stopRecord()
+            .then((a) => {
+              playCue("record-stop");
+              setRecentSavedAction(a);
+              toast.push("ok", `已保存「${a.name}」`);
+              void refresh();
+            })
+            .catch((err) => toast.push("err", String(err)));
+        }
+      } else if (key === "t" && canTeleop) {
+        if (m === "standby") {
+          e.preventDefault();
+          void api
+            .follow()
+            .then(() => toast.push("ok", "正在平滑对齐主臂进入遥操..."))
+            .catch((err) => toast.push("err", String(err)));
+        } else if (m === "follow") {
+          e.preventDefault();
+          void api
+            .standby()
+            .then(() => toast.push("info", "已退出遥操，回到待机"))
+            .catch((err) => toast.push("err", String(err)));
+        }
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [snapshot?.mode, snapshot?.recovering, pickerOpen, handlePause]);
+  }, [snapshot, pickerOpen, drawerOpen, handlePause, toast, refresh]);
 
   const handleToggleAutoPlay = useCallback(
     async (actionId: string) => {
@@ -171,29 +252,40 @@ function AppInner() {
       )}
 
       <div className="app-shell">
-        <StatusBanner
-          connected={connected}
-          snapshot={snapshot}
-          modeStartTs={modeStartTs}
-          actions={actions}
-          onPause={() => void handlePause()}
-          onResume={() => void handleResume()}
-          onCancelAutoPlay={() => void handleCancelAutoPlay()}
+        <div className="app-shell__top">
+          <StatusBanner
+            connected={connected}
+            snapshot={snapshot}
+            modeStartTs={modeStartTs}
+            actions={actions}
+            onPause={() => void handlePause()}
+            onResume={() => void handleResume()}
+            onCancelAutoPlay={() => void handleCancelAutoPlay()}
+            onOpenDrawer={() => setDrawerOpen(true)}
+          />
+          {error && (
+            <div className="error-banner" role="alert">
+              <span>{error}</span>
+              <button
+                type="button"
+                className="error-banner__close"
+                onClick={() => setError(null)}
+                aria-label="关闭"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+        </div>
+
+        <JointPanel
+          joints={snapshot?.joint_states}
+          masterJoints={snapshot?.master_joint_states}
+          mode={mode}
+          slaveConnected={snapshot?.slave_connected}
+          masterConnected={snapshot?.master_connected}
         />
-        {error && (
-          <div className="error-banner">
-            <span>{error}</span>
-            <button
-              type="button"
-              className="error-banner__close"
-              onClick={() => setError(null)}
-              aria-label="关闭"
-            >
-              ✕
-            </button>
-          </div>
-        )}
-        <JointPanel joints={snapshot?.joint_states} mode={mode} />
+
         <main className="main-stage">
           {snapshot ? (
             <StageMain
@@ -204,16 +296,24 @@ function AppInner() {
               externalModes={externalModes}
               selectedIds={selectedIds}
               playDisabled={playDisabled}
+              recentSavedAction={recentSavedAction}
+              onDismissSaved={() => setRecentSavedAction(null)}
+              onRecordedAction={(a) => setRecentSavedAction(a)}
               onToggleSelect={toggleSelect}
               onClearSelection={clearSelection}
               onChange={() => void refresh()}
-              onSettingsChange={setSettings}
               onToggleAutoPlay={(id) => void handleToggleAutoPlay(id)}
               onOpenPicker={() => setPickerOpen(true)}
+              onPause={() => void handlePause()}
             />
           ) : null}
         </main>
-        <StatusFoot connected={connected} snapshot={snapshot} />
+
+        <StatusFoot
+          connected={connected}
+          snapshot={snapshot}
+          onOpenDrawer={() => setDrawerOpen(true)}
+        />
       </div>
 
       {pickerOpen && (
@@ -223,11 +323,22 @@ function AppInner() {
           selectedIds={selectedIds}
           playDisabled={playDisabled}
           onToggleSelect={toggleSelect}
+          onClearSelection={clearSelection}
           onClose={() => setPickerOpen(false)}
           onChange={() => void refresh()}
           onToggleAutoPlay={(id) => void handleToggleAutoPlay(id)}
         />
       )}
+
+      <DeviceDrawer
+        open={drawerOpen}
+        snapshot={snapshot}
+        actions={actions}
+        settings={settings}
+        onClose={() => setDrawerOpen(false)}
+        onSettingsChange={setSettings}
+        onRefresh={() => void refresh()}
+      />
     </>
   );
 }

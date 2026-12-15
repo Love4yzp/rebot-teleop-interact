@@ -598,6 +598,7 @@ class Controller:
         self.safety_enabled: bool = cfg.safety_default_enabled
         self._recovering: bool = False
         self._recover_phase2: bool = False
+        self._recover_progress: float = 0.0
         self._recover_abort = threading.Event()
         self._failed_master_probes: dict[str, float] = {}
 
@@ -621,6 +622,7 @@ class Controller:
         self.playback_origin: str = "standby"   # "standby" | "follow"
         self.play_start_time: Optional[float] = None
         self.play_index: int = 0
+        self.playback_loop_count: int = 0
 
         # Transition (adaptive S-curve blend)
         self.transition_kind: Optional[TransitionKind] = None
@@ -1295,6 +1297,19 @@ class Controller:
             log.info("Recording saved as action %s (%s)", action.id, action.name)
             return action
 
+    def discard_record(self) -> None:
+        """Stop current recording without saving frames to disk."""
+        with self.lock:
+            if self.mode != "record":
+                raise ControllerError("当前未在录制")
+            self.record_buffer = []
+            self.record_action_name = None
+            self.record_start_time = None
+            self.last_recorded_time = None
+            self.last_recorded_joint_states = None
+            self.mode = "follow" if self.master is not None else "standby"
+            log.info("Recording discarded → %s", self.mode)
+
     def start_playback(self, action_id: str, mode: PlayMode) -> Action:
         actions = self.start_playback_queue([action_id], mode)
         return actions[0]
@@ -1329,6 +1344,7 @@ class Controller:
             self.play_queue_index = 0
             self.current_play_mode = mode
             self.playback_origin = origin
+            self.playback_loop_count = 1 if mode == "loop" else 0
             self.last_error = None
             self._begin_transition_to_action_locked(
                 from_js=from_js,
@@ -1511,6 +1527,7 @@ class Controller:
             self._boot_autoplay_consumed = True
             self._recovering = True
             self._recover_phase2 = False
+            self._recover_progress = 0.0
             self._recover_abort.clear()
             self._stop_active_locked()
             self.mode = "paused"
@@ -1529,6 +1546,7 @@ class Controller:
             if not aborted and not self._recover_abort.is_set():
                 with self.lock:
                     self._recover_phase2 = True
+                    self._recover_progress = 1.0
                 errors: list[str] = []
                 measured: dict[str, float] = {}
                 for slave in slaves:
@@ -1551,6 +1569,7 @@ class Controller:
         finally:
             with self.lock:
                 self._recover_phase2 = False
+                self._recover_progress = 0.0
                 self._recovering = False
                 self._recover_abort.clear()
         return self.snapshot()
@@ -1586,6 +1605,7 @@ class Controller:
                     log.warning("[%s] recover blend send failed: %s", slave.name, e)
             with self.lock:
                 self.last_output_joint_states = deepcopy(js)
+                self._recover_progress = round(step / steps, 3)
             if self._recover_abort.wait(timeout=dt):
                 return False
         return True
@@ -1608,6 +1628,7 @@ class Controller:
         self.playback_origin = "standby"
         self.play_start_time = None
         self.play_index = 0
+        self.playback_loop_count = 0
         self.transition_kind = None
         self.transition_start_time = None
         self._transition_duration_locked = False
@@ -1687,6 +1708,7 @@ class Controller:
         self.current_play_mode = None
         self.play_start_time = None
         self.play_index = 0
+        self.playback_loop_count = 0
         self.return_start_time = time.monotonic()
         self.return_from_js = from_js
         self.mode = "return_to_follow"
@@ -1869,6 +1891,7 @@ class Controller:
 
                 if self.current_play_mode == "loop" and self.play_queue:
                     self.play_queue_index = 0
+                    self.playback_loop_count += 1
                     first_action = self.play_queue[0]
                     self._begin_transition_to_action_locked(
                         from_js=actual_pose,
@@ -1954,6 +1977,36 @@ class Controller:
             torque_on = bool(self.slaves) and any(
                 getattr(s, "torque_enabled", True) for s in self.slaves
             )
+            now_mono = time.monotonic()
+            playback_elapsed_s: Optional[float] = None
+            playback_duration_s: Optional[float] = None
+            if self.mode == "playback" and self.current_action is not None:
+                seq = self.current_action.frames
+                total = float(seq[-1]["t"]) if len(seq) > 1 else float(self.current_action.duration_s)
+                playback_duration_s = round(max(0.0, total), 2)
+                if self.play_start_time is not None:
+                    e = max(0.0, now_mono - self.play_start_time)
+                    if total > 0:
+                        e = min(e, total)
+                    playback_elapsed_s = round(e, 2)
+            elif self.mode == "record" and self.record_start_time is not None:
+                playback_elapsed_s = round(max(0.0, now_mono - self.record_start_time), 2)
+
+            transition_progress: Optional[float] = None
+            if self.mode == "transition" and self.transition_start_time is not None:
+                T = max(1e-6, self.transition_duration_s)
+                transition_progress = round(max(0.0, min(1.0, (now_mono - self.transition_start_time) / T)), 3)
+            elif self.mode == "return_to_follow" and self.return_start_time is not None:
+                T = max(1e-6, self.cfg.return_time_s)
+                transition_progress = round(max(0.0, min(1.0, (now_mono - self.return_start_time) / T)), 3)
+
+            recover_phase = (
+                ("handshake" if self._recover_phase2 else "homing")
+                if self._recovering
+                else None
+            )
+            recover_progress = round(self._recover_progress, 3) if self._recovering else None
+
             return {
                 "ts": time.time(),
                 "mode": self.mode,
@@ -1976,10 +2029,21 @@ class Controller:
                 "mock_mode": self.cfg.mock,
                 "frame_count": self.frame_count,
                 "recording_frames": recording_frames,
+                "playback_elapsed_s": playback_elapsed_s,
+                "playback_duration_s": playback_duration_s,
+                "playback_loop_count": self.playback_loop_count,
+                "transition_progress": transition_progress,
+                "recover_phase": recover_phase,
+                "recover_progress": recover_progress,
                 "joint_states": (
                     dict(self.last_output_joint_states)
                     if self.last_output_joint_states
                     else (dict(self.last_joint_states) if self.last_joint_states else {})
+                ),
+                "master_joint_states": (
+                    dict(self.last_joint_states)
+                    if (self.master is not None and self.last_joint_states)
+                    else None
                 ),
                 "last_error": self.last_error,
             }
@@ -2003,6 +2067,7 @@ class Controller:
         update_interval = 1.0 / max(1, self.cfg.update_rate_hz)
         push_interval = 1.0 / max(1, self.cfg.ws_push_hz)
         last_push = 0.0
+        last_standby_master_read = 0.0
 
         self.start_hardware_supervisor()
         log.info("Control loop @ %dHz starting (standby-first auto-online)", self.cfg.update_rate_hz)
@@ -2042,7 +2107,11 @@ class Controller:
                             sent = self._send_safely(js, update_interval, source="return_to_follow")
                             if sent is not None:
                                 self.frame_count += 1
-                    elif mode in ("standby", "paused", "offline", "released"):
+                    elif mode == "standby":
+                        if self.master is not None and (loop_start - last_standby_master_read) >= 0.25:
+                            last_standby_master_read = loop_start
+                            self._read_master_live()
+                    elif mode in ("paused", "offline", "released"):
                         pass
 
                     now = time.monotonic()

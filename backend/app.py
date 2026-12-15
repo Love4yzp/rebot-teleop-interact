@@ -164,6 +164,14 @@ def build_app(cfg: Config | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(e))
         return ActionMeta(**action.meta_dict())
 
+    @app.post("/api/actions/record/discard", response_model=StateSnapshot)
+    async def record_discard():
+        try:
+            controller.discard_record()
+        except ControllerError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        return StateSnapshot(**controller.snapshot())
+
     @app.post("/api/actions/play", response_model=StateSnapshot)
     async def play_queue(req: PlayQueueRequest):
         for aid in req.action_ids:

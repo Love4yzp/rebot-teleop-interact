@@ -1,13 +1,18 @@
+import { useState } from "react";
 import { MODE_STYLE } from "../modeStyle";
 import type { ControllerMode } from "../types";
+import { ChevronDownIcon, ChevronUpIcon } from "./Icons";
 
 interface Props {
   joints: Record<string, number> | undefined;
+  masterJoints?: Record<string, number> | null;
   mode: ControllerMode;
+  slaveConnected?: boolean;
+  masterConnected?: boolean;
 }
 
 // Ranges match B601-DM follower radian limits
-const JOINTS: Array<{ key: string; label: string; range: [number, number] }> = [
+export const JOINTS: Array<{ key: string; label: string; range: [number, number] }> = [
   { key: "joint1", label: "J1", range: [-2.53, 2.53] },
   { key: "joint2", label: "J2", range: [-2.97, 0.0] },
   { key: "joint3", label: "J3", range: [-3.49, 0.0] },
@@ -17,43 +22,206 @@ const JOINTS: Array<{ key: string; label: string; range: [number, number] }> = [
   { key: "gripper", label: "GRIP", range: [-4.71, 0.0] },
 ];
 
+const RAD_TO_DEG = 180 / Math.PI;
+
 function normalise(v: number, [lo, hi]: [number, number]) {
   if (hi === lo) return 0;
   return Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
 }
 
-export function JointPanel({ joints, mode }: Props) {
+function isNearSoftLimit(v: number, range: [number, number]): boolean {
+  const norm = normalise(v, range);
+  // For joints whose upper bound is 0.0 (home/rest pose: J2, J3, GRIP),
+  // 0.0 rad is the normal stowed position rather than an over-travel warning.
+  if (range[1] === 0) {
+    return norm <= 0.08;
+  }
+  return norm <= 0.08 || norm >= 0.92;
+}
+
+export function computeMaxMasterDelta(
+  slave: Record<string, number> | undefined,
+  master: Record<string, number> | null | undefined,
+): { label: string; deltaRad: number; deltaDeg: number; estAlignS: number } | null {
+  if (!slave || !master) return null;
+  let maxDelta = -1;
+  let maxLabel = "";
+  for (const j of JOINTS.slice(0, 6)) {
+    const sv = slave[j.key];
+    const mv = master[j.key];
+    if (typeof sv === "number" && isFinite(sv) && typeof mv === "number" && isFinite(mv)) {
+      const d = Math.abs(mv - sv);
+      if (d > maxDelta) {
+        maxDelta = d;
+        maxLabel = j.label;
+      }
+    }
+  }
+  if (maxDelta < 0) return null;
+  // Mirrors backend adaptive transition (min 1.5s, cap 0.9 rad/s)
+  const estAlignS = Math.max(1.5, maxDelta / 0.9);
+  return {
+    label: maxLabel,
+    deltaRad: maxDelta,
+    deltaDeg: maxDelta * RAD_TO_DEG,
+    estAlignS,
+  };
+}
+
+export function JointPanel({
+  joints,
+  masterJoints,
+  mode,
+  slaveConnected = false,
+  masterConnected = false,
+}: Props) {
+  const [unit, setUnit] = useState<"deg" | "rad">("deg");
+  const [mobileOpen, setMobileOpen] = useState(false);
+
   const accent = MODE_STYLE[mode].accent;
   const js = joints ?? {};
+  const mjs = masterConnected && masterJoints ? masterJoints : null;
+
+  const warnings: string[] = [];
+  for (const j of JOINTS) {
+    const v = js[j.key];
+    if (typeof v === "number" && isFinite(v) && isNearSoftLimit(v, j.range)) {
+      warnings.push(j.label);
+    }
+  }
+
+  function formatVal(rad: number): string {
+    return unit === "deg" ? `${(rad * RAD_TO_DEG).toFixed(1)}°` : rad.toFixed(2);
+  }
 
   return (
-    <aside className="joint-panel">
-      <div className="joint-panel__header">Joint Telemetry (rad)</div>
-      {JOINTS.map((j) => {
-        const v = js[j.key];
-        const present = typeof v === "number" && isFinite(v);
-        const norm = present ? normalise(v as number, j.range) : 0;
-        return (
-          <div className="joint-bar" key={j.key}>
-            <div className="joint-bar__row">
-              <span className="joint-bar__label">{j.label}</span>
-              <span className="joint-bar__value">
-                {present ? (v as number).toFixed(2) : "—"}
-              </span>
-            </div>
-            <div className="joint-bar__track">
-              <div
-                className="joint-bar__fill"
-                style={{
-                  width: `${norm * 100}%`,
-                  background: present ? accent : "var(--text-faint)",
-                }}
-              />
-              {j.range[0] < 0 && j.range[1] > 0 && <div className="joint-bar__center" />}
-            </div>
+    <aside className={`joint-panel${mobileOpen ? " is-mobile-open" : ""}`}>
+      <button
+        type="button"
+        className="joint-panel__mobile-summary"
+        onClick={() => setMobileOpen((v) => !v)}
+        aria-expanded={mobileOpen}
+      >
+        <span className="joint-panel__mobile-left">
+          <span className="joint-panel__mobile-title">7 轴遥测</span>
+          {!slaveConnected ? (
+            <span className="joint-panel__mobile-sub">等待从臂上线</span>
+          ) : warnings.length > 0 ? (
+            <span className="joint-panel__mobile-warn">
+              {warnings.join(" / ")} 接近软限位
+            </span>
+          ) : (
+            <span className="joint-panel__mobile-sub">全部轴在安全范围内</span>
+          )}
+        </span>
+        <span className="joint-panel__mobile-toggle">
+          {mobileOpen ? (
+            <>
+              <span>收起</span>
+              <ChevronUpIcon size={13} />
+            </>
+          ) : (
+            <>
+              <span>展开</span>
+              <ChevronDownIcon size={13} />
+            </>
+          )}
+        </span>
+      </button>
+
+      <div className="joint-panel__content">
+        <div className="joint-panel__top">
+          <span className="joint-panel__header">关节遥测</span>
+          <div className="unit-seg" role="group" aria-label="角度单位">
+            <button
+              type="button"
+              className={`unit-seg__btn${unit === "deg" ? " is-active" : ""}`}
+              onClick={() => setUnit("deg")}
+            >
+              °
+            </button>
+            <button
+              type="button"
+              className={`unit-seg__btn${unit === "rad" ? " is-active" : ""}`}
+              onClick={() => setUnit("rad")}
+            >
+              rad
+            </button>
           </div>
-        );
-      })}
+        </div>
+
+        <div className="joint-panel__bars">
+          {JOINTS.map((j) => {
+            const v = js[j.key];
+            const present = typeof v === "number" && isFinite(v);
+            const norm = present ? normalise(v, j.range) : 0;
+            const nearLimit = present && isNearSoftLimit(v, j.range);
+
+            const mv = mjs?.[j.key];
+            const masterPresent = typeof mv === "number" && isFinite(mv);
+            const masterNorm = masterPresent ? normalise(mv, j.range) : 0;
+
+            return (
+              <div className="joint-bar" key={j.key}>
+                <div className="joint-bar__row">
+                  <span className="joint-bar__label">{j.label}</span>
+                  <span
+                    className={`joint-bar__value${nearLimit ? " is-warn" : ""}`}
+                    title={
+                      present
+                        ? `范围: ${formatVal(j.range[0])} ~ ${formatVal(j.range[1])}`
+                        : "无数据"
+                    }
+                  >
+                    {present ? formatVal(v) : "—"}
+                    {nearLimit ? " !" : ""}
+                  </span>
+                </div>
+                <div className="joint-bar__track">
+                  <div
+                    className="joint-bar__fill"
+                    style={{
+                      width: `${norm * 100}%`,
+                      background: !present
+                        ? "var(--text-faint)"
+                        : nearLimit
+                          ? "var(--accent-paused)"
+                          : accent,
+                    }}
+                  />
+                  {j.range[0] < 0 && j.range[1] > 0 && (
+                    <div className="joint-bar__center" />
+                  )}
+                  {masterPresent && mode !== "follow" && mode !== "record" && (
+                    <div
+                      className="joint-bar__ghost"
+                      style={{ left: `calc(${masterNorm * 100}% - 1.5px)` }}
+                      title={`主臂当前位置: ${formatVal(mv)}`}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="joint-panel__legend">
+          <span>
+            <i style={{ background: accent }} />
+            从臂当前角
+          </span>
+          {mjs && (
+            <span>
+              <i style={{ background: "var(--accent-idle)" }} />
+              主臂位姿
+            </span>
+          )}
+          <span>
+            <i style={{ background: "var(--accent-paused)" }} />
+            距限位 &lt;8%
+          </span>
+        </div>
+      </div>
     </aside>
   );
 }

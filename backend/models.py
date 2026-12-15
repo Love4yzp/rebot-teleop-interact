@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 PlayMode = Literal["loop", "once"]
 TransitionKind = Literal["to_action", "to_follow", "to_record", "to_home"]
+RecoverPhase = Literal["homing", "handshake"]
 ControllerMode = Literal[
     "offline",
     "standby",
@@ -136,7 +137,14 @@ class StateSnapshot(BaseModel):
     mock_mode: bool = False
     frame_count: int
     recording_frames: Optional[int] = None
+    playback_elapsed_s: Optional[float] = None
+    playback_duration_s: Optional[float] = None
+    playback_loop_count: int = 0
+    transition_progress: Optional[float] = None
+    recover_phase: Optional[RecoverPhase] = None
+    recover_progress: Optional[float] = None
     joint_states: dict = Field(default_factory=dict)
+    master_joint_states: Optional[dict] = None
     last_error: Optional[str] = None
 
 

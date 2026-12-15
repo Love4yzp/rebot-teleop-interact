@@ -39,7 +39,7 @@ export function useWs(): WsState {
         try {
           const snap = JSON.parse(ev.data) as StateSnapshot;
           setSnapshot(snap);
-          const phaseKey = `${snap.mode}:${snap.active_action_id ?? ""}:${snap.active_queue_index}`;
+          const phaseKey = `${snap.mode}:${snap.active_action_id ?? ""}:${snap.active_queue_index}:${snap.playback_loop_count ?? 0}`;
           if (lastPhaseKeyRef.current !== phaseKey) {
             lastPhaseKeyRef.current = phaseKey;
             setModeStartTs(snap.ts);

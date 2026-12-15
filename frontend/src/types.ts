@@ -2,6 +2,8 @@ export type PlayMode = "loop" | "once";
 
 export type TransitionKind = "to_action" | "to_follow" | "to_record" | "to_home";
 
+export type RecoverPhase = "homing" | "handshake";
+
 export type ControllerMode =
   | "offline"
   | "standby"
@@ -35,7 +37,14 @@ export interface StateSnapshot {
   mock_mode: boolean;
   frame_count: number;
   recording_frames: number | null;
+  playback_elapsed_s?: number | null;
+  playback_duration_s?: number | null;
+  playback_loop_count?: number;
+  transition_progress?: number | null;
+  recover_phase?: RecoverPhase | null;
+  recover_progress?: number | null;
   joint_states: Record<string, number>;
+  master_joint_states?: Record<string, number> | null;
   last_error: string | null;
 }
 

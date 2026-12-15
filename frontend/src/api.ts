@@ -34,6 +34,7 @@ export const api = {
       body: JSON.stringify({ name: name ?? null }),
     }),
   stopRecord: () => req<ActionMeta>("/api/actions/record/stop", { method: "POST" }),
+  discardRecord: () => req<StateSnapshot>("/api/actions/record/discard", { method: "POST" }),
   play: (id: string, mode: PlayMode) =>
     req<StateSnapshot>(`/api/actions/${id}/play`, {
       method: "POST",
