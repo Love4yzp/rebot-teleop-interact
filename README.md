@@ -1,6 +1,8 @@
-# rebot-record
+# rebot-teleop-interact
 
-Seeed B601-DM 7 轴机械臂的常驻控制、动作录制与回放服务，配套可选的 reBot Arm 102（PiPER Mate）主臂用于遥操与示教。
+Seeed B601-DM 7 轴机械臂的**纯关节空间**遥操、动作录放、展台巡展与外挂模式交接控制台，配套可选的 reBot Arm 102（PiPER Mate）主臂用于物理示教。
+
+> **与 [`Seeed-Solution/rebot-armd`](https://github.com/Seeed-Solution/rebot-armd) 的边界**：`rebot-armd` 面向视觉抓取、重力补偿、标定与 Agent/算法控制；`rebot-teleop-interact` 专注**免标定、免视觉、插 USB 即用的物理主从遥操与动作展示**，核心不内置相机/视觉/语音/IK，需要语音抓取或手眼标定时通过声明式**外挂模式接口**安全交接串口。详见 [docs/architecture.md](docs/architecture.md)。
 
 服务采用待机优先与自动上线架构：只要从臂接电连上主机，无需连接主臂即可直接通过浏览器点播、排队或循环播放动作；插上主臂后自动解锁遥操与录制。
 
@@ -12,7 +14,7 @@ Seeed B601-DM 7 轴机械臂的常驻控制、动作录制与回放服务，配�
 - 主从臂热插拔与双波特率探测：后台每 1.5 秒巡检串口。从臂走 HDSC CDC / CH343；主臂走只读舵机握手，自动分辨多路 CH340，并依次探测 `1 Mbps` 与 `115200` 波特率。
 - 全模式物理安全门禁：遥操、录制、过渡、回放和回归全部经过限位裁剪、角速度限幅和突跳检测；急停进入 `paused` 锁定态，断线重连不会解除，必须人工点击解除锁定。
 - 回零验证卸力：一键回零失能先平滑回到零位，读取 6 个臂关节实际角度确认到位后才关闭力矩；未确认到位时保持使能并锁进 `paused`。
-- 外部程序让权与上电巡展：支持一键释放串口（`released`）给外部抓取或脚本使用，用完收回；可选配置冷启动首次上线自动倒计时巡展。
+- 声明式外挂模式交接（External Modes）：在 `recordings/external_modes.json`（或 `REBOT_EXTERNAL_MODES_FILE`）中配置外部项目（如语音视觉抓取、手眼标定，支持 `webhook` 与原生 `command` 两种接入方式），前端自动渲染一键切换入口，按 `回零失能关串口 → 启动外挂 → 确认停止 → 收回串口` 原子交接，无需修改本仓代码或另写切换壳。
 - LeRobot 动作导入：内置 `scripts/import_lerobot_recordings.py`，可把 `lerobot-demo` 的角度制 JSON 批量转换并校验后导入动作库。
 
 ## 快速部署（Linux + Docker）
@@ -53,7 +55,9 @@ http://<主机IP>:5000
 2. 需要遥操或录新动作时，插上主臂并上电，1.5 秒内自动点亮遥操与录制入口；遥操中拔掉主臂会安全退回待机，播放中拔掉主臂不受影响。
 3. 任何运动过程中按页面急停键或键盘 `Esc` 会立刻锁定在当前姿态（`paused`）；排除现场问题后点击「解除锁定」回到待机。
 4. 收工或准备搬运时点击「回零失能」，机械臂缓慢回零并确认到位后卸力；下次点播任意动作会自动重新使能并平滑过渡起步。
-5. 需要让出串口给外部程序（如视觉抓取容器）时，点击「让出硬件」安全回零关口；外部程序结束后点击「收回硬件」。
+5. 需要把机械臂交给语音抓取、手眼标定等外挂项目时：
+   - 若已配置 `recordings/external_modes.json`（参考 [deploy/external_modes.example.json](deploy/external_modes.example.json)），直接在主舞台「外挂扩展模式」点「切换」，服务会自动回零失能、关串口并拉起对应外挂；用完点击「停止外挂并收回机械臂」。
+   - 若未配置外挂清单，也可点击底部「让出硬件」手动释出串口，用完点击「收回硬件」。
 
 ## 架构概览
 
@@ -92,6 +96,7 @@ FastAPI (backend/app.py)
 | `REBOT_AUTO_PLAY_ACTION` | 空 | 可选，冷启动首次上线自动循环播放的动作 ID 或名称 |
 | `REBOT_AUTO_PLAY_DELAY` | `3.0` | 自动巡展启动前倒计时（秒） |
 | `REBOT_MODE_LOCK_PATH` | 空 | 可选，与外部程序共享的 `flock` 文件路径 |
+| `REBOT_EXTERNAL_MODES_FILE` | `<recordings>/external_modes.json` | 可选，声明式外挂模式配置文件路径（文件不存在时自动忽略） |
 | `REBOT_RECORDINGS_DIR` | `./recordings` | 动作库与设置文件存储目录 |
 | `REBOT_MOCK` | `0` | 设为 `1` 启动纯内存模拟硬件，用于 macOS 与前端联调 |
 
@@ -105,8 +110,11 @@ FastAPI (backend/app.py)
 # 后端无硬件联调（macOS / Linux）
 REBOT_MOCK=1 uv run uvicorn backend.app:app --reload --port 8000
 
-# 后端单元测试
+# 后端单元测试（默认跳过浏览器 E2E）
 uv run pytest -v tests/
+
+# 全栈浏览器 E2E 测试（需先构建 frontend/dist，复用系统 Chromium）
+uv run --group e2e pytest -v -m e2e tests/test_e2e_browser.py
 
 # 前端热重载开发（代理 /api 与 /ws 到 :8000）
 cd frontend && npm install && npm run dev

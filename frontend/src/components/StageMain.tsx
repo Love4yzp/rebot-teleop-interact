@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { api } from "../api";
-import type { ActionMeta, PlayMode, SettingsState, StateSnapshot } from "../types";
+import type {
+  ActionMeta,
+  ExternalModeStatus,
+  PlayMode,
+  SettingsState,
+  StateSnapshot,
+} from "../types";
 import { RecordingRow } from "./RecordingRow";
 import { useToast } from "./Toaster";
 
@@ -9,6 +15,7 @@ interface Props {
   modeStartTs: number | null;
   actions: ActionMeta[];
   settings: SettingsState;
+  externalModes: ExternalModeStatus[];
   selectedIds: string[];
   playDisabled: boolean;
   onToggleSelect: (id: string) => void;
@@ -26,6 +33,7 @@ export function StageMain({
   modeStartTs,
   actions,
   settings,
+  externalModes,
   selectedIds,
   playDisabled,
   onToggleSelect,
@@ -36,6 +44,7 @@ export function StageMain({
   onOpenPicker,
 }: Props) {
   const toast = useToast();
+  const [releasedBusy, setReleasedBusy] = useState(false);
   const elapsed = modeStartTs != null ? Math.max(0, snapshot.ts - modeStartTs) : 0;
 
   if (snapshot.mode === "standby" || snapshot.mode === "follow" || snapshot.mode === "offline") {
@@ -44,6 +53,7 @@ export function StageMain({
         snapshot={snapshot}
         actions={actions}
         settings={settings}
+        externalModes={externalModes}
         selectedIds={selectedIds}
         playDisabled={playDisabled}
         onToggleSelect={onToggleSelect}
@@ -256,33 +266,151 @@ export function StageMain({
   }
 
   if (snapshot.mode === "released") {
+    const activeExtId = snapshot.active_external_mode_id;
+    const activeExt = externalModes.find((m) => m.id === activeExtId) ?? null;
+    const activeName = snapshot.active_external_mode_name ?? activeExt?.name ?? activeExtId;
     return (
       <div className="stage-panel stage-panel--center">
         <div className="paused-stage">
           <div className="paused-stage__title" style={{ color: "var(--accent-released)" }}>
-            硬件串口已让出
+            {activeExtId ? `外挂模式运行中：${activeName}` : "硬件串口已让出"}
           </div>
           <div className="paused-stage__hint">
-            从臂已慢速回零失能，串口已释放，后台自动探测已暂停。
-            <br />
-            现在可以启动外部 Demo（如语音抓取、手眼标定）；用完后点下方收回控制权。
+            {activeExtId ? (
+              <>
+                {activeExt?.description || "机械臂硬件控制权已交接给当前外挂模式，本服务已暂停串口探测。"}
+                {activeExt?.detail ? (
+                  <>
+                    <br />
+                    <span>状态：{activeExt.detail}</span>
+                  </>
+                ) : null}
+                {activeExt?.last_error ? (
+                  <>
+                    <br />
+                    <span style={{ color: "var(--accent-rec)" }}>{activeExt.last_error}</span>
+                  </>
+                ) : null}
+              </>
+            ) : (
+              <>
+                从臂已慢速回零失能，串口已释放，后台自动探测已暂停。
+                <br />
+                现在可以启动外部 Demo（如语音抓取、手眼标定）；用完后点下方收回控制权。
+              </>
+            )}
           </div>
           <div className="paused-stage__actions">
-            <button
-              type="button"
-              className="paused-stage__resume"
-              onClick={async () => {
-                try {
-                  await api.claimHardware();
-                  toast.push("ok", "已收回控制权，正在自动重连机械臂");
-                } catch (e) {
-                  toast.push("err", `收回失败：${e instanceof Error ? e.message : String(e)}`);
-                }
-              }}
-            >
-              ▶ 收回硬件控制权
-            </button>
+            {activeExt?.ui_url && (
+              <a
+                className="paused-stage__recover"
+                href={activeExt.ui_url}
+                target="_blank"
+                rel="noreferrer"
+              >
+                ↗ 打开外挂界面
+              </a>
+            )}
+            {activeExtId ? (
+              <>
+                <button
+                  type="button"
+                  className="paused-stage__resume"
+                  disabled={releasedBusy}
+                  onClick={async () => {
+                    setReleasedBusy(true);
+                    try {
+                      await api.stopExternalMode(activeExtId, true);
+                      toast.push("ok", `已停止「${activeName}」并收回机械臂控制权`);
+                    } catch (e) {
+                      toast.push("err", `停止失败：${e instanceof Error ? e.message : String(e)}`);
+                    } finally {
+                      onChange();
+                      setReleasedBusy(false);
+                    }
+                  }}
+                >
+                  ■ 停止外挂并收回机械臂
+                </button>
+                <button
+                  type="button"
+                  className="paused-stage__recover"
+                  disabled={releasedBusy}
+                  title="仅在确认外部程序已彻底关闭且不再占用串口时使用"
+                  onClick={async () => {
+                    if (
+                      !window.confirm(
+                        `确认「${activeName}」已在宿主机彻底退出且不再占用串口？强制收回会立即重新打开串口。`,
+                      )
+                    ) {
+                      return;
+                    }
+                    setReleasedBusy(true);
+                    try {
+                      await api.claimHardware(true);
+                      toast.push("ok", "已强制收回硬件控制权");
+                    } catch (e) {
+                      toast.push("err", `强制收回失败：${e instanceof Error ? e.message : String(e)}`);
+                    } finally {
+                      onChange();
+                      setReleasedBusy(false);
+                    }
+                  }}
+                >
+                  强制收回串口
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="paused-stage__resume"
+                disabled={releasedBusy}
+                onClick={async () => {
+                  setReleasedBusy(true);
+                  try {
+                    await api.claimHardware(false);
+                    toast.push("ok", "已收回控制权，正在自动重连机械臂");
+                  } catch (e) {
+                    toast.push("err", `收回失败：${e instanceof Error ? e.message : String(e)}`);
+                  } finally {
+                    onChange();
+                    setReleasedBusy(false);
+                  }
+                }}
+              >
+                ▶ 收回硬件控制权
+              </button>
+            )}
           </div>
+          {!activeExtId && externalModes.length > 0 && (
+            <div className="ext-modes ext-modes--released">
+              <div className="ext-modes__title">直接拉起已配置外挂模式</div>
+              <div className="ext-modes__list">
+                {externalModes.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className="ctrl-btn ctrl-btn--ghost"
+                    disabled={releasedBusy}
+                    onClick={async () => {
+                      setReleasedBusy(true);
+                      try {
+                        await api.startExternalMode(m.id);
+                        toast.push("ok", `已启动外挂模式「${m.name}」`);
+                      } catch (e) {
+                        toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
+                      } finally {
+                        onChange();
+                        setReleasedBusy(false);
+                      }
+                    }}
+                  >
+                    ▶ 启动 {m.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -326,6 +454,7 @@ function WorkspaceStage({
   snapshot,
   actions,
   settings,
+  externalModes,
   selectedIds,
   playDisabled,
   onToggleSelect,
@@ -338,6 +467,7 @@ function WorkspaceStage({
   snapshot: StateSnapshot;
   actions: ActionMeta[];
   settings: SettingsState;
+  externalModes: ExternalModeStatus[];
   selectedIds: string[];
   playDisabled: boolean;
   onToggleSelect: (id: string) => void;
@@ -516,6 +646,82 @@ function WorkspaceStage({
             </span>
           </button>
         </div>
+
+        {externalModes.length > 0 && (
+          <div className="ext-modes">
+            <div className="ext-modes__title">外挂扩展模式</div>
+            <div className="ext-modes__list">
+              {externalModes.map((m) => (
+                <div key={m.id} className="ext-mode-card">
+                  <div className="ext-mode-card__meta">
+                    <div className="ext-mode-card__name">{m.name}</div>
+                    {m.description ? (
+                      <div className="ext-mode-card__desc">{m.description}</div>
+                    ) : null}
+                  </div>
+                  <div className="ext-mode-card__actions">
+                    {m.ui_url && (
+                      <a
+                        className="rec-row__btn rec-row__btn--ghost"
+                        href={m.ui_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="在新标签页打开外挂界面"
+                      >
+                        ↗
+                      </a>
+                    )}
+                    {m.active ? (
+                      <button
+                        type="button"
+                        className="rec-row__btn rec-row__btn--ghost"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await api.stopExternalMode(m.id, true);
+                            toast.push("ok", `已停止「${m.name}」`);
+                          } catch (e) {
+                            toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
+                          } finally {
+                            onChange();
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        停止
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="rec-row__btn rec-row__btn--play"
+                        disabled={busy}
+                        onClick={async () => {
+                          const msg = m.requires_release
+                            ? `切换到外挂模式「${m.name}」会先让从臂慢速回零失能并移交串口。继续？`
+                            : `启动外挂模式「${m.name}」？`;
+                          if (!window.confirm(msg)) return;
+                          setBusy(true);
+                          try {
+                            await api.startExternalMode(m.id);
+                            toast.push("ok", `已切换到「${m.name}」`);
+                          } catch (e) {
+                            toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
+                          } finally {
+                            onChange();
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        切换
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {snapshot.hardware_status_hint ? (
           <div className="follow-hero__hint">{snapshot.hardware_status_hint}</div>

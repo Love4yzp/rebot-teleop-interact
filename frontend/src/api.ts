@@ -1,4 +1,11 @@
-import type { ActionMeta, PlayMode, SettingsState, StateSnapshot } from "./types";
+import type {
+  ActionMeta,
+  ExternalModeActionResponse,
+  ExternalModeStatus,
+  PlayMode,
+  SettingsState,
+  StateSnapshot,
+} from "./types";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -50,7 +57,22 @@ export const api = {
     }),
   recover: () => req<StateSnapshot>("/api/recover", { method: "POST" }),
   releaseHardware: () => req<StateSnapshot>("/api/hardware/release", { method: "POST" }),
-  claimHardware: () => req<StateSnapshot>("/api/hardware/claim", { method: "POST" }),
+  claimHardware: (force = false) =>
+    req<StateSnapshot>("/api/hardware/claim", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  listExternalModes: (probe = true) =>
+    req<ExternalModeStatus[]>(`/api/external-modes?probe=${probe ? "true" : "false"}`),
+  startExternalMode: (id: string) =>
+    req<ExternalModeActionResponse>(`/api/external-modes/${encodeURIComponent(id)}/start`, {
+      method: "POST",
+    }),
+  stopExternalMode: (id: string, reclaim = true) =>
+    req<ExternalModeActionResponse>(`/api/external-modes/${encodeURIComponent(id)}/stop`, {
+      method: "POST",
+      body: JSON.stringify({ reclaim }),
+    }),
   getSettings: () => req<SettingsState>("/api/settings"),
   updateSettings: (patch: Partial<SettingsState>) =>
     req<SettingsState>("/api/settings", {

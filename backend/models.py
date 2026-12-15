@@ -88,6 +88,14 @@ class MockHardwarePatch(BaseModel):
     master: Optional[bool] = None
 
 
+class ExternalModeStopRequest(BaseModel):
+    reclaim: bool = True
+
+
+class HardwareClaimRequest(BaseModel):
+    force: bool = False
+
+
 # ---------------------------------------------------------------------------
 # REST response models
 # ---------------------------------------------------------------------------
@@ -103,6 +111,7 @@ class HealthResponse(BaseModel):
     mode: ControllerMode
     master_connected: bool
     slave_connected: bool
+    external_modes_load_error: Optional[str] = None
 
 
 class StateSnapshot(BaseModel):
@@ -120,6 +129,8 @@ class StateSnapshot(BaseModel):
     active_queue_ids: list[str] = Field(default_factory=list)
     active_queue_index: int = 0
     active_play_mode: Optional[PlayMode] = None
+    active_external_mode_id: Optional[str] = None
+    active_external_mode_name: Optional[str] = None
     auto_play_countdown_s: Optional[float] = None
     hardware_status_hint: Optional[str] = None
     mock_mode: bool = False
@@ -137,3 +148,21 @@ class ActionMeta(BaseModel):
     default_play_mode: PlayMode
     duration_s: float
     frame_count: int
+
+
+class ExternalModeStatus(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    kind: Literal["webhook", "command"]
+    requires_release: bool = True
+    ui_url: Optional[str] = None
+    active: bool = False
+    running: bool = False
+    detail: Optional[str] = None
+    last_error: Optional[str] = None
+
+
+class ExternalModeActionResponse(BaseModel):
+    mode: ExternalModeStatus
+    snapshot: StateSnapshot

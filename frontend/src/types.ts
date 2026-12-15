@@ -28,6 +28,8 @@ export interface StateSnapshot {
   active_queue_ids: string[];
   active_queue_index: number;
   active_play_mode: PlayMode | null;
+  active_external_mode_id: string | null;
+  active_external_mode_name: string | null;
   auto_play_countdown_s: number | null;
   hardware_status_hint: string | null;
   mock_mode: boolean;
@@ -51,4 +53,24 @@ export interface SettingsState {
   auto_play_enabled: boolean;
   auto_play_action_ids: string[];
   auto_play_delay_s: number;
+}
+
+export type ExternalModeKind = "webhook" | "command";
+
+export interface ExternalModeStatus {
+  id: string;
+  name: string;
+  description: string;
+  kind: ExternalModeKind;
+  requires_release: boolean;
+  ui_url: string | null;
+  active: boolean;
+  running: boolean;
+  detail: string | null;
+  last_error: string | null;
+}
+
+export interface ExternalModeActionResponse {
+  mode: ExternalModeStatus;
+  snapshot: StateSnapshot;
 }

@@ -1,7 +1,7 @@
 {
-  "name": "rebot-record-frontend",
+  "name": "rebot-teleop-interact-frontend",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

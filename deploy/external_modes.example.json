@@ -1,0 +1,29 @@
+{
+  "modes": [
+    {
+      "id": "voice-grasp",
+      "name": "语音视觉抓取",
+      "description": "交出串口给外部语音视觉抓取服务（Webhook 模式；Docker 桥接网络请用 host.docker.internal 并配 host-gateway）",
+      "kind": "webhook",
+      "requires_release": true,
+      "start_url": "http://host.docker.internal:9100/modes/voice-grasp/start",
+      "stop_url": "http://host.docker.internal:9100/modes/voice-grasp/stop",
+      "status_url": "http://host.docker.internal:9100/modes/voice-grasp/status",
+      "ui_url": "http://127.0.0.1:8080/",
+      "timeout_s": 20,
+      "stop_poll_timeout_s": 15
+    },
+    {
+      "id": "hand-eye-calibration",
+      "name": "手眼标定",
+      "description": "交出串口给本地手眼标定脚本（Command 模式，仅适用于宿主机原生运行）",
+      "kind": "command",
+      "requires_release": true,
+      "start_cmd": ["systemctl", "start", "rebot-hand-eye-calib.service"],
+      "stop_cmd": ["systemctl", "stop", "rebot-hand-eye-calib.service"],
+      "status_cmd": ["systemctl", "is-active", "--quiet", "rebot-hand-eye-calib.service"],
+      "timeout_s": 15,
+      "stop_poll_timeout_s": 10
+    }
+  ]
+}

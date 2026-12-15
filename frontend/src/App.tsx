@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { useWs } from "./useWs";
-import type { ActionMeta, SettingsState } from "./types";
+import type { ActionMeta, ExternalModeStatus, SettingsState } from "./types";
 import { ToastProvider, useToast } from "./components/Toaster";
 import { StatusBanner } from "./components/StatusBanner";
 import { JointPanel } from "./components/JointPanel";
@@ -28,10 +28,12 @@ function AppInner() {
   const { connected, snapshot, modeStartTs } = useWs();
   const [actions, setActions] = useState<ActionMeta[]>([]);
   const [settings, setSettings] = useState<SettingsState>(DEFAULT_SETTINGS);
+  const [externalModes, setExternalModes] = useState<ExternalModeStatus[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastModeRef = useRef<string | null>(null);
+  const lastExtIdRef = useRef<string | null>(null);
 
   const toggleSelect = useCallback((id: string) => {
     setSelectedIds((prev) =>
@@ -70,9 +72,14 @@ function AppInner() {
 
   const refresh = useCallback(async () => {
     try {
-      const [list, cfg] = await Promise.all([api.listActions(), api.getSettings()]);
+      const [list, cfg, ext] = await Promise.all([
+        api.listActions(),
+        api.getSettings(),
+        api.listExternalModes(true).catch(() => [] as ExternalModeStatus[]),
+      ]);
       setActions(list);
       setSettings(cfg);
+      setExternalModes(ext);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -85,8 +92,15 @@ function AppInner() {
   useEffect(() => {
     if (!snapshot) return;
     const prev = lastModeRef.current;
+    const prevExt = lastExtIdRef.current;
     lastModeRef.current = snapshot.mode;
-    if (prev && prev !== snapshot.mode && (snapshot.mode === "standby" || snapshot.mode === "follow")) {
+    lastExtIdRef.current = snapshot.active_external_mode_id;
+    const modeChanged =
+      prev != null &&
+      prev !== snapshot.mode &&
+      (snapshot.mode === "standby" || snapshot.mode === "follow" || snapshot.mode === "released");
+    const extChanged = prev != null && prevExt !== snapshot.active_external_mode_id;
+    if (modeChanged || extChanged) {
       void refresh();
     }
   }, [snapshot, refresh]);
@@ -187,6 +201,7 @@ function AppInner() {
               modeStartTs={modeStartTs}
               actions={actions}
               settings={settings}
+              externalModes={externalModes}
               selectedIds={selectedIds}
               playDisabled={playDisabled}
               onToggleSelect={toggleSelect}

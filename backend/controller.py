@@ -661,6 +661,11 @@ class Controller:
 
         # Snapshot listeners (e.g., WS broadcaster)
         self._listeners: list = []
+        # Optional lock-free provider returning (external_mode_id, external_mode_name)
+        self._external_mode_provider = None
+
+    def set_external_mode_provider(self, fn) -> None:
+        self._external_mode_provider = fn
 
     # ------------------------------------------------------------------
     # Optional cross-process hardware lock (e.g., /run/lock/lerobot-arm-demo.lock)
@@ -677,7 +682,7 @@ class Controller:
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             f.seek(0)
             f.truncate()
-            f.write(f"rebot-record pid={os.getpid()} acquired={time.time():.3f}\n")
+            f.write(f"rebot-teleop-interact pid={os.getpid()} acquired={time.time():.3f}\n")
             f.flush()
             self._mode_lock_file = f
             return True
@@ -1459,6 +1464,15 @@ class Controller:
             log.info("Hardware released to external programs")
         return self.snapshot()
 
+    def enter_released_on_boot(self, reason: str) -> None:
+        """Start directly in ``released`` before the supervisor loop probes USB."""
+        with self._probe_lock:
+            with self.lock:
+                self._boot_autoplay_consumed = True
+                self.mode = "released"
+                self.last_error = reason
+            self._release_mode_lock()
+
     def claim_hardware(self) -> dict:
         """Reclaim hardware ownership and run a single serialized probe."""
         with self._probe_lock:
@@ -1922,6 +1936,11 @@ class Controller:
         return None
 
     def snapshot(self) -> dict:
+        ext_id, ext_name = (
+            self._external_mode_provider()
+            if self._external_mode_provider is not None
+            else (None, None)
+        )
         with self.lock:
             recording_frames = len(self.record_buffer) if self.mode == "record" else None
             countdown: Optional[float] = None
@@ -1950,6 +1969,8 @@ class Controller:
                 "active_queue_ids": [a.id for a in self.play_queue],
                 "active_queue_index": self.play_queue_index if self.play_queue else 0,
                 "active_play_mode": self.current_play_mode or self.transition_target_mode,
+                "active_external_mode_id": ext_id,
+                "active_external_mode_name": ext_name,
                 "auto_play_countdown_s": countdown,
                 "hardware_status_hint": self._hardware_hint_locked(),
                 "mock_mode": self.cfg.mock,

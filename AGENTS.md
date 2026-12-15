@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Standby-first teleop, recording, and playback service for a **Seeed B601-DM 7-axis slave arm** (DM4340/DM4310 over USB-CAN) and an optional **reBot Arm 102 / PiPER Mate leader arm** (FashionStar UART over CH340). Single-process FastAPI backend serving a React SPA at `/`, REST at `/api/*`, and 10 Hz state snapshots over `/ws`.
+`rebot-teleop-interact` — pure joint-space standby-first teleop, recording, playback, and external-mode handoff workbench for a **Seeed B601-DM 7-axis slave arm** (DM4340/DM4310 over USB-CAN) and an optional **reBot Arm 102 / PiPER Mate leader arm** (FashionStar UART over CH340). Single-process FastAPI backend serving a React SPA at `/`, REST at `/api/*`, and 10 Hz state snapshots over `/ws`.
 
 ## Commands
 
@@ -11,8 +11,11 @@ REBOT_MOCK=1 uv run uvicorn backend.app:app --reload --port 8000
 # Backend (Linux with real hardware)
 uv run uvicorn backend.app:app --reload --port 8000
 
-# Backend test suite (Python 3.12, offline, runs in ~4s)
+# Backend test suite (Python 3.12, offline, skips browser e2e by default)
 uv run pytest -v tests/
+
+# Full-stack browser E2E suite (requires built frontend/dist + Playwright + Chromium)
+uv run --group e2e pytest -v -m e2e tests/test_e2e_browser.py
 
 # Frontend dev (proxies /api and /ws to :8000)
 cd frontend && npm install && npm run dev
@@ -26,7 +29,8 @@ uv run python scripts/import_lerobot_recordings.py <src_dir> --dest ./recordings
 
 ## Context Pointers
 
-- Read `docs/standby-auto-online-plan.md` when changing the state machine, hot-plug flow, safety thresholds, boot auto-play, hardware release/claim, or future voice-control integration.
+- Read `docs/architecture.md` for product scope vs `Seeed-Solution/rebot-armd` and the external-mode plugin contract (`backend/external_modes.py`).
+- Read `docs/standby-auto-online-plan.md` when changing the state machine, hot-plug flow, safety thresholds, boot auto-play, or hardware release/claim.
 - Read `backend/config.py` for the full environment variable list and defaults.
 - Read `backend/app.py` for REST and WebSocket endpoints.
 - Read `backend/models.py` and `frontend/src/modeStyle.ts` when adding or renaming a controller mode.
@@ -39,9 +43,12 @@ Three threads share `Controller` (`backend/controller.py`): FastAPI request hand
 
 Acquire locks strictly in this order to avoid deadlocks:
 
-1. `controller._probe_lock` (RLock): serializes discovery, `release_hardware()`, `claim_hardware()`, and `cleanup()`.
-2. `controller.lock` (RLock): guards mutable controller fields; keep critical sections short and release it before blocking serial I/O.
-3. `slave._io_lock` (RLock): serializes every CAN/serial operation on `SlaveArm`.
+1. `external_modes._lock` (RLock): serializes external-mode start/stop/reload and guarded hardware claim (`backend/external_modes.py`).
+2. `controller._probe_lock` (RLock): serializes discovery, `release_hardware()`, `claim_hardware()`, and `cleanup()`.
+3. `controller.lock` (RLock): guards mutable controller fields; keep critical sections short and release it before blocking serial I/O.
+4. `slave._io_lock` (RLock): serializes every CAN/serial operation on `SlaveArm`.
+
+`Controller.snapshot()` reads active external mode info via a lock-free atomic tuple outside `controller.lock`.
 
 `SnapshotHub` (`backend/app.py`) fans out snapshots from the control thread via `loop.call_soon_threadsafe` into per-client `asyncio.Queue(maxsize=8)`; full queues drop frames rather than stall control.
 
@@ -70,6 +77,7 @@ Preserve all of these on every change:
 5. **Emergency-stop lockout**: `paused` rejects motion, homing, standby, and hardware release until explicit `resume()`. Disconnect/reconnect never clears `paused`.
 6. **Verified home before torque disable**: `disable_at_home()` confirms all 6 gravity-bearing arm joints (`ARM_JOINTS`) are within `HOME_POSITION_TOLERANCE_RAD` before disabling torque. Exclude `gripper` from this check so a missing or mechanically stopped gripper cannot block arm release.
 7. **Read-only leader probing**: `probe_master_port()` must keep `dtr=False, rts=False` and never unlock servos or send broadcast `0xFF` resets.
+8. **Safe external-mode handoff**: external modes (`backend/external_modes.py`) are loaded strictly from server-side config (`REBOT_EXTERNAL_MODES_FILE`, never writable via HTTP; `command` uses argv with `shell=False`). Exclusive modes must release hardware before starting, and manual or automatic hardware reclaim must be refused if the external mode fails to stop or still reports running.
 
 ## Storage and Frontend Contracts
 

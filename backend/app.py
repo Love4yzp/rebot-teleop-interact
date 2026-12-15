@@ -19,9 +19,14 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import Config
 from .controller import Controller, ControllerError
+from .external_modes import ExternalModeError, ExternalModeManager
 from .models import (
     ActionMeta,
     ActionPatch,
+    ExternalModeActionResponse,
+    ExternalModeStatus,
+    ExternalModeStopRequest,
+    HardwareClaimRequest,
     HealthResponse,
     MockHardwarePatch,
     PlayQueueRequest,
@@ -86,6 +91,8 @@ def build_app(cfg: Config | None = None) -> FastAPI:
     library = ActionLibrary(cfg.recordings_dir)
     library.migrate_legacy_slots()
     controller = Controller(cfg, library)
+    external_modes = ExternalModeManager(controller, cfg.external_modes_file)
+    controller.set_external_mode_provider(external_modes.active_info)
     hub = SnapshotHub()
     controller.add_listener(hub.push_from_thread)
 
@@ -94,16 +101,23 @@ def build_app(cfg: Config | None = None) -> FastAPI:
         loop = asyncio.get_running_loop()
         hub.attach_loop(loop)
 
+        await run_in_threadpool(external_modes.reconcile_on_startup)
         thread = threading.Thread(target=controller.run, daemon=True, name="controller")
         thread.start()
 
         try:
-            yield {"controller": controller, "library": library, "hub": hub, "cfg": cfg}
+            yield {
+                "controller": controller,
+                "library": library,
+                "external_modes": external_modes,
+                "hub": hub,
+                "cfg": cfg,
+            }
         finally:
             controller.request_shutdown()
             thread.join(timeout=5.0)
 
-    app = FastAPI(title="rebot-record", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="rebot-teleop-interact", version="0.4.0", lifespan=lifespan)
 
     app.add_middleware(
         CORSMiddleware,
@@ -123,6 +137,7 @@ def build_app(cfg: Config | None = None) -> FastAPI:
             mode=controller.mode,
             master_connected=controller.master is not None,
             slave_connected=bool(controller.slaves),
+            external_modes_load_error=external_modes.load_error,
         )
 
     @app.get("/api/state", response_model=StateSnapshot)
@@ -234,9 +249,60 @@ def build_app(cfg: Config | None = None) -> FastAPI:
         return StateSnapshot(**snap)
 
     @app.post("/api/hardware/claim", response_model=StateSnapshot)
-    async def hardware_claim():
-        snap = await run_in_threadpool(controller.claim_hardware)
+    async def hardware_claim(req: HardwareClaimRequest | None = None):
+        force = req.force if req is not None else False
+        try:
+            snap = await run_in_threadpool(external_modes.claim_hardware_guarded, force)
+        except ExternalModeError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
         return StateSnapshot(**snap)
+
+    async def _run_stop_external(
+        mode_id: str | None,
+        req: ExternalModeStopRequest | None,
+    ) -> ExternalModeActionResponse:
+        reclaim = req.reclaim if req is not None else True
+        try:
+            res = await run_in_threadpool(external_modes.stop_mode, mode_id, reclaim)
+        except ExternalModeError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        return ExternalModeActionResponse(
+            mode=ExternalModeStatus(**res["mode"]),
+            snapshot=StateSnapshot(**res["snapshot"]),
+        )
+
+    @app.get("/api/external-modes", response_model=list[ExternalModeStatus])
+    async def list_external_modes(probe: bool = True):
+        items = await run_in_threadpool(external_modes.list_statuses, probe)
+        return [ExternalModeStatus(**item) for item in items]
+
+    @app.post("/api/external-modes/reload", response_model=list[ExternalModeStatus])
+    async def reload_external_modes():
+        try:
+            await run_in_threadpool(external_modes.reload, True)
+        except ExternalModeError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        items = await run_in_threadpool(external_modes.list_statuses, False)
+        return [ExternalModeStatus(**item) for item in items]
+
+    @app.post("/api/external-modes/{mode_id}/start", response_model=ExternalModeActionResponse)
+    async def start_external_mode(mode_id: str):
+        try:
+            res = await run_in_threadpool(external_modes.start_mode, mode_id)
+        except ExternalModeError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        return ExternalModeActionResponse(
+            mode=ExternalModeStatus(**res["mode"]),
+            snapshot=StateSnapshot(**res["snapshot"]),
+        )
+
+    @app.post("/api/external-modes/{mode_id}/stop", response_model=ExternalModeActionResponse)
+    async def stop_external_mode(mode_id: str, req: ExternalModeStopRequest | None = None):
+        return await _run_stop_external(mode_id, req)
+
+    @app.post("/api/external-modes/stop", response_model=ExternalModeActionResponse)
+    async def stop_active_external_mode(req: ExternalModeStopRequest | None = None):
+        return await _run_stop_external(None, req)
 
     @app.get("/api/settings", response_model=SettingsState)
     async def get_settings():

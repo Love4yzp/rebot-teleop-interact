@@ -50,14 +50,23 @@ export function StatusFoot({ connected, snapshot }: Props) {
 
   const toggleHardwareOwnership = async () => {
     if (busy || !snapshot) return;
+    const extId = snapshot.active_external_mode_id;
+    const extName = snapshot.active_external_mode_name;
     if (!isReleased) {
       if (!window.confirm("让出硬件会先让从臂慢速回零失能并关闭串口（供语音抓取/手眼标定使用）。继续？")) {
+        return;
+      }
+    } else if (extId) {
+      if (!window.confirm(`停止外挂模式「${extName ?? extId}」并收回机械臂控制权？`)) {
         return;
       }
     }
     setBusy(true);
     try {
-      if (isReleased) {
+      if (isReleased && extId) {
+        await api.stopExternalMode(extId, true);
+        toast.push("ok", `已停止「${extName ?? extId}」并收回硬件控制权`);
+      } else if (isReleased) {
         await api.claimHardware();
         toast.push("ok", "已收回硬件控制权");
       } else {
@@ -139,9 +148,19 @@ export function StatusFoot({ connected, snapshot }: Props) {
         className="foot-bar__toggle"
         onClick={() => void toggleHardwareOwnership()}
         disabled={busy || !snapshot}
-        title={isReleased ? "收回串口并自动重连" : "安全回零失能并释放串口给外部程序"}
+        title={
+          isReleased
+            ? snapshot?.active_external_mode_id
+              ? `停止外挂模式「${snapshot.active_external_mode_name ?? snapshot.active_external_mode_id}」并收回串口`
+              : "收回串口并自动重连"
+            : "安全回零失能并释放串口给外部程序"
+        }
       >
-        {isReleased ? "🔌 收回硬件" : "🔌 让出硬件"}
+        {isReleased
+          ? snapshot?.active_external_mode_id
+            ? "🔌 停止外挂并收回"
+            : "🔌 收回硬件"
+          : "🔌 让出硬件"}
       </button>
       <button
         type="button"

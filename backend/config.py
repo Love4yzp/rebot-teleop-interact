@@ -79,11 +79,14 @@ class Config:
     ws_push_hz: int
     master_baudrate: int | None = None
     gripper_force: int = 350
+    external_modes_file: Path | None = None
 
     @classmethod
     def from_env(cls) -> "Config":
         repo_root = Path(__file__).resolve().parent.parent
         recordings = Path(os.environ.get("REBOT_RECORDINGS_DIR", repo_root / "recordings"))
+        ext_modes_raw = os.environ.get("REBOT_EXTERNAL_MODES_FILE")
+        external_modes_file = Path(ext_modes_raw) if ext_modes_raw else (recordings / "external_modes.json")
         return cls(
             master_port=os.environ.get("MASTER_PORT") or None,
             slave_port=os.environ.get("SLAVE_PORT") or None,
@@ -116,4 +119,5 @@ class Config:
             ws_push_hz=_env_int("REBOT_WS_PUSH_HZ", 10),
             master_baudrate=_env_int("MASTER_BAUDRATE", 0) or None,
             gripper_force=max(50, min(5000, _env_int("REBOT_GRIPPER_FORCE", 350))),
+            external_modes_file=external_modes_file,
         )

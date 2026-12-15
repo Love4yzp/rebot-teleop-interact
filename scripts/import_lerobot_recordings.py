@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import LeRobot demo-switcher recordings into rebot-record's ActionLibrary.
+"""Import LeRobot demo-switcher recordings into rebot-teleop-interact's ActionLibrary.
 
 LeRobot recordings store raw leader joint angles in degrees:
   shoulder_pan.pos, shoulder_lift.pos, elbow_flex.pos,
@@ -7,7 +7,7 @@ LeRobot recordings store raw leader joint angles in degrees:
 
 This script unwraps multi-turn servo offsets, validates completeness & finiteness,
 applies the exact SeeedB601DMFollower direction/scale/limit mapping, and converts
-each frame to follower radians expected by rebot-record.
+each frame to follower radians expected by rebot-teleop-interact.
 
 Usage:
   uv run python scripts/import_lerobot_recordings.py <src_file_or_dir> [--dest ./recordings] [--dry-run]

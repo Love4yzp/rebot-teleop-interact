@@ -112,7 +112,7 @@ export function StatusBanner({
   if (!snapshot) {
     return (
       <div className="status-banner--idle">
-        <span className="brand">rebot 控制台</span>
+        <span className="brand">rebot-teleop-interact</span>
         <span className="status-banner__center">{connected ? "同步状态中..." : "离线"}</span>
         <span className="status-banner__action">
           <EstopButton mode={null} recovering={false} onPause={onPause} onResume={onResume} disabled />
@@ -130,7 +130,9 @@ export function StatusBanner({
         : snapshot.mode === "offline"
           ? "等待从臂自动上线..."
           : snapshot.mode === "released"
-            ? "串口已让出给外部程序"
+            ? snapshot.active_external_mode_name
+              ? `外挂模式运行中 · ${snapshot.active_external_mode_name}`
+              : "串口已让出给外部程序"
             : snapshot.slave_torque_enabled
               ? "待机就绪 · 可直接执行动作"
               : "待机（从臂已回零卸力）";
@@ -138,7 +140,7 @@ export function StatusBanner({
     return (
       <div className="status-banner--idle">
         <div className="status-banner__left">
-          <span className="brand">rebot 控制台</span>
+          <span className="brand">rebot-teleop-interact</span>
           <HardwarePills snapshot={snapshot} />
         </div>
         <span className="status-banner__center">

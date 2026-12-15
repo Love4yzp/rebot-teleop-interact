@@ -10,17 +10,20 @@
 # Override MASTER_PORT / SLAVE_PORT with /dev/rebot-* or /dev/serial/by-path/*
 # if you want to pin physical USB ports.
 
-name: rebot-record
+name: rebot-teleop-interact
 
 services:
-  rebot-record:
+  rebot-teleop-interact:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: rebot-record:latest
-    container_name: rebot-record
+    image: rebot-teleop-interact:latest
+    container_name: rebot-teleop-interact
     restart: unless-stopped
     stop_grace_period: 30s
+    extra_hosts:
+      # Allows webhook external_modes.json to reach host-side adapters via host.docker.internal
+      - "host.docker.internal:host-gateway"
     ports:
       - "${REBOT_PORT:-5000}:8000"
     environment:
@@ -37,6 +40,7 @@ services:
       REBOT_AUTO_PLAY_ACTION: "${REBOT_AUTO_PLAY_ACTION:-}"
       REBOT_AUTO_PLAY_DELAY: "${REBOT_AUTO_PLAY_DELAY:-3.0}"
       REBOT_MODE_LOCK_PATH: "${REBOT_MODE_LOCK_PATH:-}"
+      REBOT_EXTERNAL_MODES_FILE: "${REBOT_EXTERNAL_MODES_FILE:-}"
     volumes:
       - /dev:/dev
       - ../recordings:/app/recordings
