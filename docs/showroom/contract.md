@@ -1,4 +1,4 @@
-# 通用展厅契约（v1）
+# 通用展厅契约（v1.1）
 
 适用两仓：`Love4yzp/rebot-teleop-interact`（下称 arm）与 `openvoicestream` 的 `agent/ovs_agent/apps/showroom_director/`（下称 director）。
 两仓只通过本文的 HTTP 接口耦合，不互相 import。改接口先改本文。
@@ -55,7 +55,7 @@ R2000（CM4）不作主控盒。形态 A：`reachy.enabled: false`。形态 B1�
 {"run_id":"…","status":"running","expected_duration_s":12.4,"deduplicated":false}
 ```
 
-`expected_duration_s` = 过渡段 + 动作时长。错误体一律顶层 `{"code","message"}`，不套 `detail`。
+`expected_duration_s` = 起始回零 + 过渡段 + 动作时长 + 结束回零。错误体一律顶层 `{"code","message"}`，不套 `detail`。
 
 | HTTP | code | 条件 |
 |---|---|---|
@@ -76,14 +76,26 @@ R2000（CM4）不作主控盒。形态 A：`reachy.enabled: false`。形态 B1�
 5. 被拒绝或起动失败的请求不占用 `request_id`，可用原 id 重试。并发同 id 只产生一次起动。
 6. 幂等表在内存中，有界（≥256 条，运行中的不淘汰），重启即失。
 
+### 4.1 触发播放自动回零
+
+动作由人手动遥操录制，首末帧不在零位是正常的。触发播放必须自己回零，不能依赖录制质量：
+
+`standby →（不在零位时）回零 → 平滑过渡到首帧 → 播放一次 → 回零 → standby（保持力矩）`
+
+- “在零位”= 6 个臂关节的实测值距零都 ≤0.08 rad（`HOME_POSITION_TOLERANCE_RAD`）。
+- 复用现有 `to_home` 过渡和它的速度上限（0.6 rad/s）与最短时长；回零后**不卸力**。夹爪在两段回零中保持当时的开合值，不强行归零。
+- 全程经过 `_apply_safety()`。两段回零期间再触发 → `ARM_BUSY`。
+- 任一段中停止 → 就地保持、`stopped`，**不自动继续回零**；下一次触发会先回零。急停、断线、安全门同样立即终止整个序列。
+- 只作用于 `/api/trigger`。网页的单次、循环、队列播放行为不变。
+
 ## 5. `GET /api/runs/{run_id}`
 
-`{"run_id","action","request_id","status","reason","started_at","ended_at","expected_duration_s"}`；不存在 404 `UNKNOWN_RUN`。
+`{"run_id","action","request_id","status","phase","reason","started_at","ended_at","expected_duration_s"}`；不存在 404 `UNKNOWN_RUN`。
 
 | status | 何时 |
 |---|---|
-| `running` | 已提交，含过渡段 |
-| `completed` | 最后一帧**确实发送成功**之后 |
+| `running` | 已提交；`phase` 为 `homing_start`、`approach`、`playing`、`homing_end`，终态时为 `null` |
+| `completed` | 动作播完，且结束回零的最后一条指令**确实发送成功**之后 |
 | `stopped` | 停止接口、急停、被管理端操作取代；`reason` 区分 |
 | `failed` | 安全门触发、断线、发送失败、使能失败 |
 
@@ -169,4 +181,4 @@ metadata:
 
 - 语音和网页按钮都不是急停。现场必须有独立的物理急停。
 - 切断 24 V 时，受重力的关节会下坠；急停选型和臂下净空要按此考虑。
-- 起步和返回路径没有碰撞检测，需要人工清场。
+- 回零和过渡路径是关节空间直接插值，没有碰撞检测，需要人工清场。
