@@ -1,4 +1,4 @@
-# 通用展厅契约（v1.4）
+# 通用展厅契约（v1.5）
 
 适用两仓：`Love4yzp/rebot-teleop-interact`（下称 arm）与 `openvoicestream` 的 `agent/ovs_agent/apps/showroom_director/`（下称 director）。
 两仓只通过本文的 HTTP 接口耦合，不互相 import。改接口先改本文。
@@ -114,7 +114,7 @@
 
 ## 8. director
 
-硬约束：客户端对话循环（`server_loop: false`、`tools_enabled: false`）；若环境变量使 server loop 生效则拒绝启动。机械臂不注册为 LLM 工具。物理动作只从 Mode 路由或按钮入口发出，**不得**从插件的 `on_user_utterance` 广播发出（它对每个 ASR 片段都触发）。
+硬约束：客户端对话循环（`server_loop: false`、`tools_enabled: false`）；若环境变量使 server loop 生效则拒绝启动。机械臂不注册为 LLM 工具。物理动作只从 Mode 路由或按钮入口发出，**不得**从插件的 `on_user_utterance` 广播发出（它对每个 ASR 片段都触发）。**停止例外**：停止幂等且不引发动作，应从该广播立即以后台任务发出，不等待框架的 TTS 中止；同一句话的重复停止要去重，不得误停随后新触发的动作。
 
 ### 8.1 路由顺序
 
