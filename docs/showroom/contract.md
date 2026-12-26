@@ -1,0 +1,172 @@
+# 通用展厅契约（v1）
+
+适用两仓：`Love4yzp/rebot-teleop-interact`（下称 arm）与 `openvoicestream` 的 `agent/ovs_agent/apps/showroom_director/`（下称 director）。
+两仓只通过本文的 HTTP 接口耦合，不互相 import。改接口先改本文。
+
+## 1. 拓扑
+
+```
+麦克风/唤醒词 ─┐
+实体按钮/侧屏 ─┴─> director(:18000) ──HTTP──> arm(:5000) ──> 机械臂
+                     │  └──HTTP──> reachy-mini-daemon(:8000，形态 B)
+                     └──WS──> OVS server(:8621)；LLM(:1828，可选)
+```
+
+| 端口 | 服务 | J4012（首选） | R2100 / CM5 |
+|---|---|---|---|
+| 5000 | arm | 有，nice -10 | 有，nice -10 |
+| 8000 | reachy-mini-daemon | B2 本机；B1 在 Reachy 内 | 同左 |
+| 8621 | OVS server | GPU TensorRT | CPU，ASR 2 线程 + TTS 2 线程 |
+| 1828 | edge-llm | 可选 | 不部署（可接外部 LLM） |
+| 18000 | director 面板与按钮 | 有 | 有 |
+
+R2000（CM4）不作主控盒。形态 A：`reachy.enabled: false`。形态 B1：director 跑在无线 Reachy 的 CM4 上，跨网访问盒子；B2：Reachy 用 USB 接盒子。形态只由配置切换。
+
+## 2. arm 鉴权
+
+| 变量 | 作用 |
+|---|---|
+| `REBOT_TRIGGER_TOKEN` | 只能访问下面 4 条触发路由 |
+| `REBOT_ADMIN_TOKEN` | 全部路由，含触发路由 |
+| `REBOT_REQUIRE_AUTH=1` | 展厅部署必设；缺 admin token 则拒绝启动 |
+| `REBOT_ALLOWED_ORIGINS` | 可选，逗号分隔，Cookie 鉴权额外允许的 Origin |
+
+触发路由（方法 + 路径精确匹配）：`POST /api/trigger`、`GET /api/runs/{run_id}`、`POST /api/actions/stop`、`GET /api/state`。
+
+- 在 ASGI 层统一拦截，默认拒绝：所有 `/api/*` 与 `/ws` 都要 admin，除非在触发路由表内。公开的只有 `GET /api/health`、`/api/auth/*` 和静态文件。`/docs`、`/redoc`、`/openapi.json` 按 admin 处理。
+- 机器用 `Authorization: Bearer <token>`，常数时间比较。token 不进 URL、日志、快照。
+- 浏览器：`POST /api/auth/login {"token"}` 校验 admin token，下发 `HttpOnly; SameSite=Strict; Path=/` Cookie；值由 admin token 经 HMAC 派生并带过期时间，不得是 token 原文。`POST /api/auth/logout` 清除。`GET /api/auth/status` → `{"auth_mode":"open|token","authenticated":bool}`。
+- 用 Cookie 鉴权的写请求和 `/ws` 必须校验 `Origin` 与 `Host` 同源（或在允许列表中）。同主机不同端口属于 same-site，SameSite 挡不住。
+- 两个 token 都没设：保持现有开放行为，启动时打醒目警告，`auth_mode=open`。只设 trigger token：admin 路由返回 403。两者相等：拒绝启动。空白字符串视为未设。
+- 错误：未带或错误凭据 401 `UNAUTHORIZED`；trigger token 访问 admin 路由 403 `FORBIDDEN`。
+
+## 3. 动作 key
+
+- `Action.key: str | None`，格式 `^[a-z][a-z0-9_-]{0,31}$`，全库唯一。旧文件无此字段，读作 `None`，不自动生成。
+- 用现有动作 PATCH 接口设置或清除（显式传 `null`）；重复 409 `KEY_CONFLICT`，格式错 422。唯一性检查与写入必须在同一把库锁内。
+- 触发只认 key，不认名字或 uuid。展厅固定两个：`dance`、`lift`。
+
+## 4. `POST /api/trigger`
+
+请求 `{"action":"dance","request_id":"<1..64 字符>"}`，多余字段 422。
+成功 `202`：
+
+```json
+{"run_id":"…","status":"running","expected_duration_s":12.4,"deduplicated":false}
+```
+
+`expected_duration_s` = 过渡段 + 动作时长。错误体一律顶层 `{"code","message"}`，不套 `detail`。
+
+| HTTP | code | 条件 |
+|---|---|---|
+| 404 | `UNKNOWN_ACTION` | key 不存在 |
+| 409 | `ARM_BUSY` | 恢复中（先于 paused 判断）、`released`、`playback`、动作/回零 `transition`、已有预约 |
+| 409 | `ARM_ESTOP` | `paused` |
+| 409 | `ARM_OFFLINE` | `offline` |
+| 409 | `ARM_IN_TELEOP` | `follow`、`record`、`return_to_follow`，以及去 follow/record 的 `transition` |
+| 409 | `REQUEST_ID_CONFLICT` | 同 id 换了动作 |
+| 503 | `ARM_FAULT` | 使能力矩失败等硬件错误 |
+
+语义：
+
+1. 先查 `request_id`，再看状态。同 id 同动作返回原 run（当前 status，`deduplicated:true`），不再动作。
+2. 只从 `standby` 开始，强制 `once`，忽略动作自带的播放模式。
+3. **锁内**检查状态并建立预约；**锁外**做使能力矩等串口 I/O；**锁内**复核预约仍有效再提交。读动作库在 `controller.lock` 外。锁序不变。
+4. 预约期间发生停止、急停、断线、释放硬件或管理端播放，预约失效且不得起动。停止 → 202 且 `status:"stopped"`；急停 → 409 `ARM_ESTOP`；断线 → 409 `ARM_OFFLINE`；其余 → 409 `ARM_BUSY`。
+5. 被拒绝或起动失败的请求不占用 `request_id`，可用原 id 重试。并发同 id 只产生一次起动。
+6. 幂等表在内存中，有界（≥256 条，运行中的不淘汰），重启即失。
+
+## 5. `GET /api/runs/{run_id}`
+
+`{"run_id","action","request_id","status","reason","started_at","ended_at","expected_duration_s"}`；不存在 404 `UNKNOWN_RUN`。
+
+| status | 何时 |
+|---|---|
+| `running` | 已提交，含过渡段 |
+| `completed` | 最后一帧**确实发送成功**之后 |
+| `stopped` | 停止接口、急停、被管理端操作取代；`reason` 区分 |
+| `failed` | 安全门触发、断线、发送失败、使能失败 |
+
+终态不可再变。`completed` 只说明指令发完，不代表动作在物理上到位。
+
+## 6. `POST /api/actions/stop`
+
+幂等，无动作时也返回 2xx；现有返回字段保留，只可新增。停止后机械臂**带力矩保持当前姿态**，不回零。它不停止遥操作或录制，也不是急停；`paused` 下不改变状态。
+
+## 7. 串口
+
+- 指定了 `SLAVE_PORT` / `MASTER_PORT` 而设备不存在：视为离线，**不扫描其它串口**，每个监督周期重查该路径。
+- `MASTER_PORT=none`（不分大小写）：不探测、不打开任何主臂串口。
+- 未指定：保持现有自动检测。
+- 展厅用 `/dev/serial/by-id/…` 固定从臂端口，并关闭开机自动循环播放，否则触发永远是 `ARM_BUSY`。
+
+## 8. director
+
+硬约束：客户端对话循环（`server_loop: false`、`tools_enabled: false`）；若环境变量使 server loop 生效则拒绝启动。机械臂不注册为 LLM 工具。物理动作只从 Mode 路由或按钮入口发出，**不得**从插件的 `on_user_utterance` 广播发出（它对每个 ASR 片段都触发）。
+
+### 8.1 路由顺序
+
+规整文本（去标点空白、剥唤醒词）后依次：
+
+1. **停止**：「停」「停下」「别跳了」「不要动了」等 → 停止级联。
+2. **否定/疑问/转述拦截**：「不要跳舞」「你会跳舞吗」「他说跳个舞」→ 不触发，走普通对话。礼貌请求「能不能跳个舞」「可以跳个舞吗」算命令。
+3. **动作意图**：YAML 短语匹配 → 触发。同时命中多个动作 → 不触发，请用户说清。
+4. 其余 → `ctx.run_default_dialogue_turn(text)`；LLM 不可用时说一句固定的话，动作触发不受影响。
+
+拿不准时不触发。
+
+### 8.2 触发与播报
+
+- 每次意图一个新 uuid `request_id`。仅连接错误或超时可用**同一 id** 重试一次；仍不确定则查 `/api/state` 前不得宣称已开始。绝不换 id 自动重试。
+- 只有 `202` 且 `status=="running"` 才说「开始」。各错误码有各自的话；未知错误码和超时用通用的如实说法，不说成功。
+- 401/403 对访客只说「机械臂暂时用不了」，细节进日志。
+- 停止与触发竞争：停止发生后才返回的 202，必须再补发一次停止。
+- 停止请求超时 ≤2 s，失败要说「没能停下来，请按现场急停」。停止级联同时中止 TTS 与 LLM 回合、停 Reachy 动作；机械臂停止先发，不等其它步骤。
+
+### 8.3 按钮入口（:18000）
+
+`POST /api/showroom/action {"action":"dance"}`、`POST /api/showroom/stop`。与语音共用同一个触发/停止服务。不得依赖 `inject_user_text`（LLM 回合中它返回 409）。沿用 `OVS_CONTROL_API_KEY`；监听非回环地址时必须设置该 key，否则拒绝启动。停止在任何会话状态（含休眠）下都可用。
+
+### 8.4 场景 YAML
+
+```yaml
+metadata:
+  showroom:
+    arm:
+      base_url: "${REBOT_BASE_URL:-http://127.0.0.1:5000}"
+      token_env: REBOT_TRIGGER_TOKEN     # 只写变量名，不写 token
+      connect_timeout_s: 1.0
+      request_timeout_s: 3.0
+      azimuth_deg: 0                     # Reachy 看向机械臂的方位
+    actions:
+      dance: {phrases: [跳个舞, 跳舞], start: "好，看我跳。"}
+      lift:  {phrases: [举起来, 抬起来], start: "好，我举起来。"}
+    stop_phrases: [别跳了, 不要动了]
+    replies: {ARM_BUSY: …, ARM_IN_TELEOP: …, ARM_OFFLINE: …, ARM_ESTOP: …, unknown: …}
+    reachy:
+      enabled: false
+      base_url: "${REACHY_BASE_URL:-http://127.0.0.1:8000}"
+      transport: wired                   # wired | wireless
+      allow_daemon_restart: false
+```
+
+启动时严格校验：未知字段、空短语、动作间短语重复、非法 key、缺 token 都直接报错。
+
+### 8.5 Reachy 状态映射
+
+| 对话阶段 | 行为 |
+|---|---|
+| 唤醒 | 有 DoA 则转向声源；没有则跳过 |
+| listening | 开追踪；没有人脸则用 `attentive2` |
+| thinking | 停追踪并确认，转到 yaw 0.06 / pitch 0.02 |
+| speaking | 停追踪并确认，回中，每 10 s 从安全动作池取一个 |
+| idle | 丢脸 10 s 后停追踪，每 15 s 重扫，每 8 s 微动 |
+| 机械臂已开始 | 头转向 `azimuth_deg`，到时或停止后恢复 |
+
+动作池：`inquiring2 thoughtful2 laughing2 attentive2 displeased1 thoughtful1`。Reachy 出错只降级，不得阻塞语音或机械臂。`wireless` 时即使 `allow_daemon_restart: true` 也不得因丢包重启 daemon；连续失败只退避重试并告警。
+
+## 9. 现场安全须知
+
+- 语音和网页按钮都不是急停。现场必须有独立的物理急停。
+- 切断 24 V 时，受重力的关节会下坠；急停选型和臂下净空要按此考虑。
+- 起步和返回路径没有碰撞检测，需要人工清场。
