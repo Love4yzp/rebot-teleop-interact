@@ -280,7 +280,8 @@ def test_home_disable_requires_measured_position(tmp_path: Path, monkeypatch):
         lambda **kwargs: _pose(0.5, 0.0, 0.0),
     )
     ctrl.home_and_disable()
-    assert _step_until(ctrl, lambda: ctrl.mode == "paused", timeout_s=1.0)
+    # Now home_and_disable reads real measured 0.5 rad (0.5/0.6 + 0.35s settle ≈ 1.18s)
+    assert _step_until(ctrl, lambda: ctrl.mode == "paused", timeout_s=2.0)
     assert slave.torque_enabled
     assert ctrl.last_error and "回零" in ctrl.last_error
 

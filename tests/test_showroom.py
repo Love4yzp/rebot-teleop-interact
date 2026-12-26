@@ -1175,15 +1175,17 @@ def test_a30_final_send_race_isolates_old_and_new_runs(tmp_path: Path):
     assert r2_id != r1_id
     assert ctrl.get_run(r2_id)["status"] == "running"
 
-    # Release run1's stale failing send -> MUST NOT alter run1 (stopped) or run2 (running)
+    # Release run1's stale failing send -> stale exception MUST be discarded;
+    # run1 stays stopped, run2 stays running (never paused/failed by run1)
     send_release.set()
     t_send.join(timeout=3.0)
-    assert len(stale_error) == 1
+    assert stale_error == []
 
     rec1 = ctrl.get_run(r1_id)
     assert rec1["status"] == "stopped" and rec1["reason"] == "stopped" and rec1["phase"] is None
     rec2 = ctrl.get_run(r2_id)
     assert rec2["status"] == "running" and rec2["reason"] is None
+    assert ctrl.mode == "transition"
 
     # 3. Stale _broadcast_to_slaves guarded by owner_run_id skips sending after stop
     sent_count = 0

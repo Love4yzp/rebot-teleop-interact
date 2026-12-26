@@ -164,8 +164,9 @@ def test_slave_real_pose_validation_locking_and_adaptive_shutdown():
         t2.join(timeout=3.0)
         assert fake_mc.max_concurrent == 1
 
-        # Real SlaveArm.safe_shutdown adapts step count for large poses (3.0 / 0.6 = 5s → 125 steps)
+        # Real SlaveArm.safe_shutdown adapts step count from MEASURED pose (3.0 / 0.6 = 5s → 125 steps)
         fake_mc.sent_positions.clear()
+        fake_mc.positions[3] = -3.0
         with patch("backend.controller.time.sleep"):
             arm.safe_shutdown(from_js={**pose, "joint3": -3.0}, min_duration=2.0, max_vel_rad_s=0.6)
         assert len(fake_mc.sent_positions) >= 125 * 7
