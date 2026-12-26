@@ -37,6 +37,7 @@ from .models import Action, ControllerMode, PlayMode, RunPhase, RunStatus, Trans
 from .pipermate import (
     PiPER_MateAgilex,
     clamp_joint_states_rad,
+    is_finite_real,
     probe_master_port,
 )
 from .storage import ActionLibrary
@@ -63,8 +64,8 @@ def _require_home_pose(measured: dict[str, float]) -> None:
     bad = [
         f"{joint}={measured.get(joint, math.nan):.3f}"
         for joint in ARM_JOINTS
-        if not math.isfinite(measured.get(joint, math.nan))
-        or abs(measured[joint]) > HOME_POSITION_TOLERANCE_RAD
+        if not is_finite_real(measured.get(joint))
+        or abs(float(measured[joint])) > HOME_POSITION_TOLERANCE_RAD
     ]
     if bad:
         raise RuntimeError(f"未确认从臂回零到位，保持使能 ({', '.join(bad)})")
@@ -72,8 +73,7 @@ def _require_home_pose(measured: dict[str, float]) -> None:
 
 def _is_at_home(measured: dict[str, float]) -> bool:
     return all(
-        isinstance(measured.get(joint), (int, float))
-        and math.isfinite(measured[joint])
+        is_finite_real(measured.get(joint))
         and abs(float(measured[joint])) <= HOME_POSITION_TOLERANCE_RAD
         for joint in ARM_JOINTS
     )
@@ -82,7 +82,7 @@ def _is_at_home(measured: dict[str, float]) -> bool:
 def _home_target_keeping_gripper(from_js: dict[str, float]) -> dict[str, float]:
     target = {k: 0.0 for k in ALL_JOINTS}
     grip = from_js.get("gripper")
-    if isinstance(grip, (int, float)) and math.isfinite(grip):
+    if is_finite_real(grip):
         target["gripper"] = float(grip)
     return clamp_joint_states_rad(target)
 
@@ -384,15 +384,17 @@ class SlaveArm:
             _require_home_pose(measured)
             self.disable_all()
 
-    def send_joint_states(self, js: dict[str, float]) -> None:
+    def send_joint_states(self, js: dict[str, float], abort_check=None) -> bool:
         with self._io_lock:
             if self._closed or not self.motor_control or len(self.motors) < 7:
-                return
+                return False
             # Hard invariant: never substitute 0.0 for missing/non-finite joints.
             for k in ALL_JOINTS:
                 v = js.get(k)
-                if not isinstance(v, (int, float)) or not math.isfinite(v):
+                if not is_finite_real(v):
                     raise ValueError(f"Refusing to send incomplete/non-finite joint {k!r}: {v!r}")
+            if abort_check is not None and abort_check():
+                return False
             prev_q = [self.motors[i].state_q for i in range(6)]
             for i in range(6):
                 self.motors[i].state_q = float("nan")
@@ -412,10 +414,11 @@ class SlaveArm:
             now = time.monotonic()
             self._last_send_ts = now
             for i in range(6):
-                if math.isfinite(self.motors[i].state_q):
+                if is_finite_real(self.motors[i].state_q):
                     self._last_feedback_ts[i] = now
                 else:
                     self.motors[i].state_q = prev_q[i]
+            return True
 
     def recover(self) -> dict[str, float]:
         """Re-handshake all motors after a single CAN/power line was reconnected."""
@@ -449,11 +452,11 @@ class SlaveArm:
             out: dict[str, float] = {}
             for i in range(min(6, len(self.motors))):
                 val = getattr(self.motors[i], "state_q", None)
-                if isinstance(val, (int, float)) and math.isfinite(val):
+                if is_finite_real(val):
                     out[f"joint{i + 1}"] = float(val)
             if len(self.motors) > 6:
                 val = getattr(self.motors[6], "state_q", None)
-                if isinstance(val, (int, float)) and math.isfinite(val):
+                if is_finite_real(val):
                     out["gripper"] = float(val)
             return clamp_joint_states_rad(out)
 
@@ -464,7 +467,11 @@ class SlaveArm:
         max_vel_rad_s: float = 0.6,
         settle_s: float = 0.35,
     ) -> None:
-        """Adaptive slow return to zero pose + settle wait before disabling torque."""
+        """Adaptive slow return to zero pose using freshly measured pose + settle wait before disabling torque.
+
+        Never substitutes 0.0 for missing/unreadable arm joints; keeps torque enabled on read failure.
+        """
+        _ = from_js  # intentionally ignored: always plan from fresh measured hardware state
         with self._io_lock:
             if self._closed or not self.motor_control or len(self.motors) < 7:
                 return
@@ -472,9 +479,16 @@ class SlaveArm:
                 if not self.torque_enabled:
                     self.disable_all()
                     return
-                measured = from_js or self.get_measured_joint_states()
-                current = [float(measured.get(k, 0.0)) for k in ALL_JOINTS]
-                max_delta = max(abs(current[i]) for i in range(6))
+                measured = self._refresh_and_verify_locked(require_arm_joints=True)
+                missing = [k for k in ARM_JOINTS if not is_finite_real(measured.get(k))]
+                if missing:
+                    raise RuntimeError(
+                        f"无法读取从臂完整实测位姿，中止回零并保持使能 ({', '.join(missing)})"
+                    )
+                current_arm = [float(measured[k]) for k in ARM_JOINTS]
+                grip_valid = is_finite_real(self.motors[6].state_q)
+                current_grip = float(measured["gripper"]) if grip_valid else None
+                max_delta = max(abs(v) for v in current_arm)
                 duration = max(min_duration, max_delta / max(0.1, max_vel_rad_s))
                 steps = max(20, int(duration * 25))
                 dt = duration / steps
@@ -487,11 +501,12 @@ class SlaveArm:
                     a = step / steps
                     a = a * a * (3 - 2 * a)
                     for i in range(6):
-                        pos = current[i] * (1.0 - a)
+                        pos = current_arm[i] * (1.0 - a)
                         self.motor_control.control_Pos_Vel(self.motors[i], pos, 0.8)
                         time.sleep(0.001)
-                    grip = current[6] * (1.0 - a)
-                    self.motor_control.control_pos_force(self.motors[6], grip, 1000, 200)
+                    if current_grip is not None:
+                        grip = current_grip * (1.0 - a)
+                        self.motor_control.control_pos_force(self.motors[6], grip, 1000, 200)
                     time.sleep(dt)
 
                 if settle_s > 0:
@@ -581,7 +596,7 @@ class MockSlave:
         with self._io_lock:
             for k in ALL_JOINTS:
                 v = js.get(k)
-                if not isinstance(v, (int, float)) or not math.isfinite(v):
+                if not is_finite_real(v):
                     raise ValueError(f"MockSlave rejecting incomplete/non-finite {k!r}: {v!r}")
             self._pose = clamp_joint_states_rad(dict(js))
 
@@ -764,6 +779,8 @@ class Controller:
         self._home_next_action: Optional[Action] = None
         self._home_is_end: bool = False
         self._complete_run_after_send: Optional[str] = None
+        # Monotonic epoch bumped on every _stop_active_locked() / pause() to drop stale frames
+        self._motion_epoch: int = 0
 
     def set_external_mode_provider(self, fn) -> None:
         self._external_mode_provider = fn
@@ -1073,6 +1090,8 @@ class Controller:
     # Boot auto-play (cold-boot only, with safety countdown & cancel)
     # ------------------------------------------------------------------
     def _resolve_boot_autoplay_ids_locked(self) -> tuple[list[str], float]:
+        if self.cfg.disable_auto_play:
+            return [], self.cfg.auto_play_delay_s
         if self.cfg.auto_play_action:
             refs = [r.strip() for r in self.cfg.auto_play_action.split(",") if r.strip()]
             ids: list[str] = []
@@ -1225,7 +1244,7 @@ class Controller:
         # Step 1: completeness & finiteness check for all 6 arm joints
         missing_or_bad = [
             k for k in ARM_JOINTS
-            if k not in js or not isinstance(js[k], (int, float)) or not math.isfinite(js[k])
+            if k not in js or not is_finite_real(js[k])
         ]
         if missing_or_bad:
             msg = f"安全熔断({source}): 帧数据缺失或含非法值 ({', '.join(missing_or_bad)})"
@@ -1236,7 +1255,7 @@ class Controller:
         # Gripper: if missing/non-finite, hold previous gripper instead of jumping to 0.0
         raw_complete: dict[str, float] = {k: float(js[k]) for k in ARM_JOINTS}
         g = js.get("gripper")
-        if isinstance(g, (int, float)) and math.isfinite(g):
+        if is_finite_real(g):
             raw_complete["gripper"] = float(g)
         elif last is not None and "gripper" in last:
             raw_complete["gripper"] = float(last["gripper"])
@@ -1280,17 +1299,40 @@ class Controller:
                 out[k] = v
         return out
 
-    def _broadcast_to_slaves(self, js: dict[str, float], owner_run_id: Optional[str] = None) -> bool:
+    def _broadcast_to_slaves(
+        self,
+        js: dict[str, float],
+        owner_run_id: Optional[str] = None,
+        expected_epoch: Optional[int] = None,
+    ) -> bool:
         with self.lock:
             slaves = list(self.slaves)
             if not slaves or self.mode in ("paused", "offline", "released") or self._recovering:
                 return False
+            if expected_epoch is not None and self._motion_epoch != expected_epoch:
+                return False
             if owner_run_id is not None and self._active_run_id != owner_run_id:
                 return False
         safe_js = clamp_joint_states_rad(js)
+        abort_check = (
+            (lambda: self._motion_epoch != expected_epoch)
+            if expected_epoch is not None
+            else None
+        )
         for slave in slaves:
-            slave.send_joint_states(safe_js)
+            if abort_check is not None and abort_check():
+                return False
+            if isinstance(slave, SlaveArm):
+                res = slave.send_joint_states(safe_js, abort_check=abort_check)
+            else:
+                res = slave.send_joint_states(safe_js)
+            if res is False:
+                return False
         with self.lock:
+            if expected_epoch is not None and self._motion_epoch != expected_epoch:
+                return False
+            if owner_run_id is not None and self._active_run_id != owner_run_id:
+                return False
             self.last_output_joint_states = deepcopy(safe_js)
         return True
 
@@ -1422,35 +1464,45 @@ class Controller:
         )
         return round(start_home_s + approach_s + max(0.0, action_s) + end_home_s, 3)
 
-    def _measure_slave_pose_for_trigger(self, fallback_js: dict[str, float]) -> dict[str, float]:
-        """Read fresh measured slave pose outside controller.lock."""
+    def _read_measured_pose_for_start(self, fallback_js: dict[str, float]) -> dict[str, float]:
+        """Read fresh measured slave pose outside controller.lock (raises ControllerError on failure)."""
         with self.lock:
             slaves = list(self.slaves)
         if not slaves:
-            raise TriggerError(409, "ARM_OFFLINE", "从臂未连接")
+            raise ControllerError("从臂未连接")
         measured: dict[str, float] = {}
         for s in slaves:
             try:
                 m = s.refresh_and_get_measured_joint_states(require_arm_joints=not self.cfg.mock)
             except Exception as e:  # noqa: BLE001
-                raise TriggerError(503, "ARM_FAULT", f"读取从臂实测位姿失败: {e}") from e
+                raise ControllerError(f"读取从臂实测位姿失败: {e}") from e
             if m and not measured:
                 measured = m
         missing = [
             j
             for j in ARM_JOINTS
-            if not isinstance(measured.get(j), (int, float)) or not math.isfinite(measured[j])
+            if not is_finite_real(measured.get(j))
         ]
         if missing:
-            raise TriggerError(503, "ARM_FAULT", f"从臂实测位姿不完整: {', '.join(missing)}")
+            raise ControllerError(f"从臂实测位姿不完整: {', '.join(missing)}")
         full = {j: float(measured[j]) for j in ARM_JOINTS}
         g = measured.get("gripper")
-        if isinstance(g, (int, float)) and math.isfinite(g):
+        if is_finite_real(g):
             full["gripper"] = float(g)
         else:
             fb_g = fallback_js.get("gripper", 0.0)
-            full["gripper"] = float(fb_g) if isinstance(fb_g, (int, float)) and math.isfinite(fb_g) else 0.0
+            full["gripper"] = float(fb_g) if is_finite_real(fb_g) else 0.0
         return clamp_joint_states_rad(full)
+
+    def _measure_slave_pose_for_trigger(self, fallback_js: dict[str, float]) -> dict[str, float]:
+        """Read fresh measured slave pose outside controller.lock for /api/trigger."""
+        with self.lock:
+            if not self.slaves:
+                raise TriggerError(409, "ARM_OFFLINE", "从臂未连接")
+        try:
+            return self._read_measured_pose_for_start(fallback_js)
+        except ControllerError as e:
+            raise TriggerError(503, "ARM_FAULT", str(e)) from e
 
     def _lookup_request_id_locked(
         self,
@@ -1687,20 +1739,27 @@ class Controller:
                 raise ControllerError("主臂未连接，无法开启遥操（动作回放不受影响）")
             if self.mode == "follow":
                 return
+            started_from_standby = self.mode == "standby"
             self._cancel_reservation_locked("busy")
 
-        from_js = self._ensure_slave_torque()
+        torque_js = self._ensure_slave_torque()
+        from_js = (
+            self._read_measured_pose_for_start(torque_js)
+            if started_from_standby
+            else torque_js
+        )
         with self.lock:
             self._reject_if_motion_locked()
             if not self.slaves or self.master is None or self.mode == "released":
                 raise ControllerError("硬件状态已变化，请重试")
             self._cancel_reservation_locked("busy")
             self._stop_active_locked(cancel_run_reason="replaced")
+            self.last_output_joint_states = deepcopy(from_js)
             self.transition_kind = "to_follow"
             self.transition_start_time = time.monotonic()
             self.transition_duration_s = self.cfg.follow_transition_time_s
             self._transition_duration_locked = False
-            self.transition_from_js = from_js
+            self.transition_from_js = deepcopy(from_js)
             self.transition_to_js = None
             self.mode = "transition"
             self.last_error = None
@@ -1724,9 +1783,15 @@ class Controller:
             if self.mode == "follow":
                 self._begin_record_locked(name)
                 return
+            started_from_standby = self.mode == "standby"
             self._cancel_reservation_locked("busy")
 
-        from_js = self._ensure_slave_torque()
+        torque_js = self._ensure_slave_torque()
+        from_js = (
+            self._read_measured_pose_for_start(torque_js)
+            if started_from_standby
+            else torque_js
+        )
         with self.lock:
             self._reject_if_motion_locked()
             if not self.slaves or self.master is None or self.mode == "released":
@@ -1734,11 +1799,12 @@ class Controller:
             self._cancel_reservation_locked("busy")
             self._stop_active_locked(cancel_run_reason="replaced")
             self._pending_record_name = name
+            self.last_output_joint_states = deepcopy(from_js)
             self.transition_kind = "to_record"
             self.transition_start_time = time.monotonic()
             self.transition_duration_s = self.cfg.follow_transition_time_s
             self._transition_duration_locked = False
-            self.transition_from_js = from_js
+            self.transition_from_js = deepcopy(from_js)
             self.transition_to_js = None
             self.mode = "transition"
             self.last_error = None
@@ -1805,9 +1871,15 @@ class Controller:
             if not self.slaves:
                 raise ControllerError("从臂未连接，无法执行动作")
             origin = "follow" if self.mode == "follow" else "standby"
+            started_from_standby = self.mode == "standby"
             self._cancel_reservation_locked("busy")
 
-        from_js = self._ensure_slave_torque()
+        torque_js = self._ensure_slave_torque()
+        from_js = (
+            self._read_measured_pose_for_start(torque_js)
+            if started_from_standby
+            else torque_js
+        )
         with self.lock:
             self._reject_if_motion_locked()
             if not self.slaves or self.mode == "released":
@@ -1858,16 +1930,31 @@ class Controller:
             if not any(getattr(s, "torque_enabled", True) for s in self.slaves):
                 self.mode = "standby"
                 return
-            from_js = self._current_output_js()
+            self.mode = "standby"
+            fallback_js = self._current_output_js()
+
+        from_js = self._read_measured_pose_for_start(fallback_js)
+        with self.lock:
+            self._reject_if_motion_locked()
+            if self.mode == "released":
+                raise ControllerError("硬件已让出")
+            if not self.slaves:
+                raise ControllerError("从臂未连接")
+            if not any(getattr(s, "torque_enabled", True) for s in self.slaves):
+                self.mode = "standby"
+                return
+            self._cancel_reservation_locked("busy")
+            self._stop_active_locked(cancel_run_reason="replaced")
             home_js = {k: 0.0 for k in ALL_JOINTS}
             duration = self._adaptive_duration(
                 from_js, home_js, self.cfg.home_disable_time_s, max_vel_rad_s=0.6
             )
+            self.last_output_joint_states = deepcopy(from_js)
             self.transition_kind = "to_home"
             self.transition_start_time = time.monotonic()
             self.transition_duration_s = duration
             self._transition_duration_locked = True
-            self.transition_from_js = from_js
+            self.transition_from_js = deepcopy(from_js)
             self.transition_to_js = home_js
             self._transition_disable_on_finish = True
             self._home_settle_until = None
@@ -1878,6 +1965,7 @@ class Controller:
     def pause(self) -> None:
         """Emergency stop: halt all commands (also aborts Phase-1 recover motion)."""
         with self.lock:
+            self._motion_epoch += 1
             self._cancel_autoplay_locked()
             self._boot_autoplay_consumed = True
             self._cancel_reservation_locked("estop")
@@ -2099,6 +2187,7 @@ class Controller:
         cancel_run_reason: Optional[str] = "replaced",
         fail_run: bool = False,
     ) -> None:
+        self._motion_epoch += 1
         if cancel_run_reason is not None and self._active_run_id is not None:
             self._finish_run_locked(
                 self._active_run_id,
@@ -2168,6 +2257,7 @@ class Controller:
         self.transition_start_time = time.monotonic()
         self.transition_duration_s = duration
         self._transition_duration_locked = True
+        self.last_output_joint_states = deepcopy(from_js)
         self.transition_from_js = deepcopy(from_js)
         self.transition_to_js = to_js
         self.transition_target_action = action
@@ -2196,6 +2286,7 @@ class Controller:
         self.transition_start_time = time.monotonic()
         self.transition_duration_s = duration
         self._transition_duration_locked = True
+        self.last_output_joint_states = deepcopy(from_js)
         self.transition_from_js = deepcopy(from_js)
         self.transition_to_js = home_js
         self._transition_disable_on_finish = False
@@ -2287,29 +2378,40 @@ class Controller:
 
     def _update_transition(self) -> tuple[Optional[dict[str, float]], bool]:
         """Return (target_joint_states, should_disable_slaves_outside_lock)."""
+        js, should_disable, _epoch = self._update_transition_with_epoch()
+        return js, should_disable
+
+    def _update_transition_with_epoch(self) -> tuple[Optional[dict[str, float]], bool, int]:
+        """Return (target_joint_states, should_disable_slaves_outside_lock, motion_epoch)."""
         with self.lock:
             if self.mode != "transition":
-                return None, False
+                return None, False, self._motion_epoch
             kind = self.transition_kind
+            pre_epoch = self._motion_epoch
 
         live_master_js: Optional[dict[str, float]] = None
         if kind in ("to_follow", "to_record"):
             live_master_js = self._read_master_live()
             if live_master_js is None and self.master is None:
-                return None, False
+                with self.lock:
+                    return None, False, self._motion_epoch
 
         with self.lock:
-            if self.mode != "transition" or self.transition_start_time is None:
-                return None, False
+            if (
+                self.mode != "transition"
+                or self.transition_start_time is None
+                or self._motion_epoch != pre_epoch
+            ):
+                return None, False, self._motion_epoch
             from_js = self.transition_from_js
             if from_js is None:
                 self._stop_active_locked()
                 self.mode = "standby" if self.slaves else "offline"
-                return None, False
+                return None, False, self._motion_epoch
 
             if kind in ("to_follow", "to_record"):
                 if live_master_js is None:
-                    return deepcopy(self.last_output_joint_states or from_js), False
+                    return deepcopy(self.last_output_joint_states or from_js), False, self._motion_epoch
                 to_js = clamp_joint_states_rad(live_master_js)
                 # Lock adaptive duration ONCE on the first live master reading
                 # so alpha never moves backwards while tracking a moving master.
@@ -2324,7 +2426,7 @@ class Controller:
                 if to_js is None:
                     self._stop_active_locked()
                     self.mode = "standby" if self.slaves else "offline"
-                    return None, False
+                    return None, False, self._motion_epoch
 
             elapsed = time.monotonic() - self.transition_start_time
             T = max(1e-6, self.transition_duration_s)
@@ -2336,14 +2438,14 @@ class Controller:
                     self._home_settle_until = time.monotonic() + _HOME_SETTLE_S
                     if self._home_is_end:
                         self._active_run_last_send_ok = False
-                    return deepcopy(to_js), False
+                    return deepcopy(to_js), False, self._motion_epoch
                 if time.monotonic() < self._home_settle_until:
                     if self._home_is_end:
                         self._active_run_last_send_ok = False
-                    return deepcopy(to_js), False
+                    return deepcopy(to_js), False, self._motion_epoch
                 disable_after = self._transition_disable_on_finish
                 if disable_after:
-                    return None, True
+                    return None, True, self._motion_epoch
                 next_action = self._home_next_action
                 if next_action is not None:
                     self._home_next_action = None
@@ -2356,7 +2458,7 @@ class Controller:
                         play_mode="once",
                         min_duration_s=self.cfg.transition_time_s,
                     )
-                    return deepcopy(to_js), False
+                    return deepcopy(to_js), False, self._motion_epoch
                 if self._home_is_end:
                     run_id = self._active_run_id
                     last_ok = self._active_run_last_send_ok
@@ -2368,10 +2470,10 @@ class Controller:
                         log.warning("Trigger end-home finished without confirmed final send")
                     self._stop_active_locked(cancel_run_reason=None)
                     self.mode = "standby"
-                    return None, False
+                    return None, False, self._motion_epoch
                 self._stop_active_locked()
                 self.mode = "standby"
-                return None, False
+                return None, False, self._motion_epoch
 
             if alpha >= 1.0:
                 if kind == "to_action":
@@ -2385,26 +2487,28 @@ class Controller:
                     self.transition_target_mode = None
                     if action is not None:
                         self._begin_playback_locked(action, play_mode)
-                        return deepcopy(to_js), False
+                        return deepcopy(to_js), False, self._motion_epoch
                     self.mode = "standby"
-                    return deepcopy(to_js), False
+                    return deepcopy(to_js), False, self._motion_epoch
 
                 if kind == "to_follow":
                     self._stop_active_locked()
                     self.mode = "follow"
-                    return deepcopy(to_js), False
+                    return deepcopy(to_js), False, self._motion_epoch
 
                 if kind == "to_record":
                     pending_name = self._pending_record_name
                     self._begin_record_locked(pending_name)
-                    return deepcopy(to_js), False
+                    return deepcopy(to_js), False, self._motion_epoch
 
             if kind == "to_home" and self._home_is_end:
                 self._active_run_last_send_ok = False
-            return self._blend(from_js, to_js, alpha), False
+            return self._blend(from_js, to_js, alpha), False, self._motion_epoch
 
-    def _finish_home_and_disable(self) -> None:
+    def _finish_home_and_disable(self, expected_epoch: Optional[int] = None) -> None:
         with self.lock:
+            if expected_epoch is not None and self._motion_epoch != expected_epoch:
+                return
             if self.mode != "transition" or self.transition_kind != "to_home":
                 return
             slaves = list(self.slaves)
@@ -2413,25 +2517,33 @@ class Controller:
                 slave.disable_at_home()
         except Exception as e:  # noqa: BLE001
             with self.lock:
+                if expected_epoch is not None and self._motion_epoch != expected_epoch:
+                    return
                 self.last_error = f"回零失能失败: {e}"
                 self._stop_active_locked()
                 self.mode = "paused"
             return
         with self.lock:
+            if expected_epoch is not None and self._motion_epoch != expected_epoch:
+                return
             if self.mode == "transition" and self.transition_kind == "to_home":
                 self._stop_active_locked()
                 self.mode = "standby"
                 log.info("Home measured; slave torque disabled")
 
     def _update_playback(self) -> Optional[dict[str, float]]:
+        js, _epoch = self._update_playback_with_epoch()
+        return js
+
+    def _update_playback_with_epoch(self) -> tuple[Optional[dict[str, float]], int]:
         with self.lock:
             if self.mode != "playback" or self.current_action is None:
-                return None
+                return None, self._motion_epoch
             seq = self.current_action.frames
             if not seq:
                 self._stop_active_locked()
                 self.mode = "standby"
-                return None
+                return None, self._motion_epoch
 
             elapsed = time.monotonic() - (self.play_start_time or time.monotonic())
             total = float(seq[-1]["t"]) if len(seq) > 1 else 0.0
@@ -2450,7 +2562,7 @@ class Controller:
                         play_mode=self.current_play_mode or "once",
                         min_duration_s=self.cfg.queue_blend_time_s,
                     )
-                    return actual_pose
+                    return actual_pose, self._motion_epoch
 
                 if self.current_play_mode == "loop" and self.play_queue:
                     self.play_queue_index = 0
@@ -2462,7 +2574,7 @@ class Controller:
                         play_mode="loop",
                         min_duration_s=self.cfg.loop_blend_time_s,
                     )
-                    return actual_pose
+                    return actual_pose, self._motion_epoch
 
                 # "once" finished
                 if self._active_run_id is not None:
@@ -2472,7 +2584,7 @@ class Controller:
                         next_action=None,
                         is_end=True,
                     )
-                    return actual_pose
+                    return actual_pose, self._motion_epoch
                 origin = self.playback_origin
                 if origin == "follow" and self.master is not None:
                     self._begin_return_to_follow_locked()
@@ -2480,7 +2592,7 @@ class Controller:
                     self._stop_active_locked(cancel_run_reason=None)
                     self.mode = "standby"
                     log.info("Once playback completed → standby")
-                return target_end
+                return target_end, self._motion_epoch
 
             while (
                 self.play_index < len(seq) - 1
@@ -2492,28 +2604,39 @@ class Controller:
 
             i = self.play_index
             if i >= len(seq) - 1:
-                return deepcopy(seq[-1]["joint_states"])
-            return self._interpolate(seq[i], seq[i + 1], elapsed)
+                return deepcopy(seq[-1]["joint_states"]), self._motion_epoch
+            return self._interpolate(seq[i], seq[i + 1], elapsed), self._motion_epoch
 
     def _update_return_to_follow(self) -> Optional[dict[str, float]]:
-        if self.mode != "return_to_follow":
-            return None
+        js, _epoch = self._update_return_to_follow_with_epoch()
+        return js
+
+    def _update_return_to_follow_with_epoch(self) -> tuple[Optional[dict[str, float]], int]:
+        with self.lock:
+            if self.mode != "return_to_follow":
+                return None, self._motion_epoch
+            pre_epoch = self._motion_epoch
         master_js = self._read_master_live()
         if master_js is None and self.master is None:
-            return None
+            with self.lock:
+                return None, self._motion_epoch
         with self.lock:
-            if self.mode != "return_to_follow" or self.return_start_time is None:
-                return None
+            if (
+                self.mode != "return_to_follow"
+                or self.return_start_time is None
+                or self._motion_epoch != pre_epoch
+            ):
+                return None, self._motion_epoch
             elapsed = time.monotonic() - self.return_start_time
             T = self.cfg.return_time_s
             alpha = min(1.0, elapsed / T) if T > 1e-9 else 1.0
             if not master_js:
-                return deepcopy(self.last_output_joint_states or {})
+                return deepcopy(self.last_output_joint_states or {}), self._motion_epoch
             if alpha >= 1.0:
                 self._stop_active_locked()
                 self.mode = "follow"
-                return master_js
-            return self._blend(self.return_from_js or master_js, master_js, alpha)
+                return master_js, self._motion_epoch
+            return self._blend(self.return_from_js or master_js, master_js, alpha), self._motion_epoch
 
     # ------------------------------------------------------------------
     # State snapshot (for /api/state and WS broadcast)
@@ -2622,31 +2745,53 @@ class Controller:
     # ------------------------------------------------------------------
     # Main control loop
     # ------------------------------------------------------------------
-    def _send_safely(self, target_js: dict[str, float], dt: float, source: str) -> Optional[dict[str, float]]:
-        send_js = self._apply_safety(target_js, dt, source=source)
+    def _send_safely(
+        self,
+        target_js: dict[str, float],
+        dt: float,
+        source: str,
+        expected_epoch: Optional[int] = None,
+    ) -> Optional[dict[str, float]]:
         with self.lock:
+            if expected_epoch is not None and self._motion_epoch != expected_epoch:
+                return None
+            if not self.slaves or self.mode in ("paused", "offline", "released") or self._recovering:
+                return None
+            epoch = self._motion_epoch
             owner_run_id = self._active_run_id
             owner_is_end_home = self._home_is_end
-        if send_js is None:
-            with self.lock:
+            send_js = self._apply_safety(target_js, dt, source=source)
+            if send_js is None:
                 if owner_run_id is not None and self._active_run_id == owner_run_id:
                     self._finish_run_locked(owner_run_id, "failed", "safety_gate")
-            self.pause()
-            return None
+                self.pause()
+                return None
         try:
-            sent_ok = self._broadcast_to_slaves(send_js, owner_run_id=owner_run_id)
+            sent_ok = self._broadcast_to_slaves(
+                send_js,
+                owner_run_id=owner_run_id,
+                expected_epoch=epoch,
+            )
         except (serial.SerialException, OSError) as e:
             with self.lock:
                 if owner_run_id is not None and self._active_run_id == owner_run_id:
                     self._finish_run_locked(owner_run_id, "failed", "send_failed")
             self._handle_slave_disconnect(str(e))
             return None
-        except Exception:
+        except Exception as e:  # noqa: BLE001
             with self.lock:
+                if self._motion_epoch != epoch:
+                    log.warning("Discarding stale exception from epoch %d (%s): %s", epoch, source, e)
+                    return None
                 if owner_run_id is not None and self._active_run_id == owner_run_id:
                     self._finish_run_locked(owner_run_id, "failed", "send_failed")
-            raise
+                self.last_error = f"发送异常({source}): {e}"
+                self.pause()
+            log.exception("Non-serial send error in %s; paused controller", source)
+            return None
         with self.lock:
+            if self._motion_epoch != epoch:
+                return None
             if (
                 owner_run_id is not None
                 and owner_is_end_home
@@ -2671,33 +2816,44 @@ class Controller:
                     self._tick_autoplay()
                     with self.lock:
                         mode = self.mode
+                        loop_epoch = self._motion_epoch
 
                     if mode in ("follow", "record"):
                         js = self._read_master_live()
                         if js:
-                            sent = self._send_safely(js, update_interval, source=mode)
+                            sent = self._send_safely(
+                                js, update_interval, source=mode, expected_epoch=loop_epoch
+                            )
                             if sent is not None:
                                 if mode == "record":
-                                    self._update_recording(sent)
+                                    with self.lock:
+                                        if self._motion_epoch == loop_epoch:
+                                            self._update_recording(sent)
                                 self.frame_count += 1
                     elif mode == "transition":
-                        js, should_disable = self._update_transition()
+                        js, should_disable, epoch = self._update_transition_with_epoch()
                         if js:
-                            sent = self._send_safely(js, update_interval, source="transition")
+                            sent = self._send_safely(
+                                js, update_interval, source="transition", expected_epoch=epoch
+                            )
                             if sent is not None:
                                 self.frame_count += 1
                         if should_disable:
-                            self._finish_home_and_disable()
+                            self._finish_home_and_disable(expected_epoch=epoch)
                     elif mode == "playback":
-                        js = self._update_playback()
+                        js, epoch = self._update_playback_with_epoch()
                         if js:
-                            sent = self._send_safely(js, update_interval, source="playback")
+                            sent = self._send_safely(
+                                js, update_interval, source="playback", expected_epoch=epoch
+                            )
                             if sent is not None:
                                 self.frame_count += 1
                     elif mode == "return_to_follow":
-                        js = self._update_return_to_follow()
+                        js, epoch = self._update_return_to_follow_with_epoch()
                         if js:
-                            sent = self._send_safely(js, update_interval, source="return_to_follow")
+                            sent = self._send_safely(
+                                js, update_interval, source="return_to_follow", expected_epoch=epoch
+                            )
                             if sent is not None:
                                 self.frame_count += 1
                     elif mode == "standby":
@@ -2727,6 +2883,10 @@ class Controller:
                     log.exception("Unexpected error in control loop")
                     with self.lock:
                         self.last_error = str(e)
+                        if self.mode in ("follow", "record", "transition", "playback", "return_to_follow"):
+                            if self._active_run_id is not None:
+                                self._finish_run_locked(self._active_run_id, "failed", "loop_error")
+                            self.pause()
                     time.sleep(0.2)
         finally:
             self.cleanup()

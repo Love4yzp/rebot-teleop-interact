@@ -80,6 +80,7 @@ class Config:
     master_baudrate: int | None = None
     gripper_force: int = 350
     external_modes_file: Path | None = None
+    disable_auto_play: bool = False    # hard override blocking both env and settings.json
 
     # --- showroom auth & trigger ---
     trigger_token: str | None = None
@@ -132,6 +133,7 @@ class Config:
             master_baudrate=_env_int("MASTER_BAUDRATE", 0) or None,
             gripper_force=max(50, min(5000, _env_int("REBOT_GRIPPER_FORCE", 350))),
             external_modes_file=external_modes_file,
+            disable_auto_play=_env_bool("REBOT_DISABLE_AUTO_PLAY", False),
             trigger_token=trigger_token,
             admin_token=admin_token,
             require_auth=_env_bool("REBOT_REQUIRE_AUTH", False),
