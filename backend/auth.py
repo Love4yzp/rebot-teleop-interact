@@ -99,6 +99,11 @@ def _clean_token(raw: Optional[str]) -> Optional[str]:
     return cleaned or None
 
 
+def safe_compare_secret(provided: str, expected: str) -> bool:
+    """Constant-time comparison safe for arbitrary non-ASCII inputs."""
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
 def _derive_cookie_key(admin_token: str) -> bytes:
     return hashlib.sha256(b"rebot-cookie-key-v1:" + admin_token.encode("utf-8")).digest()
 
@@ -134,7 +139,7 @@ def verify_session_cookie(
     key = _derive_cookie_key(admin_token)
     msg = f"rebot-session-v1:{exp_str}".encode("utf-8")
     expected_sig = hmac.new(key, msg, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(sig, expected_sig)
+    return safe_compare_secret(sig, expected_sig)
 
 
 def build_set_cookie_header(value: str, max_age: int, secure: bool = False) -> str:
@@ -174,7 +179,11 @@ class AuthConfig:
         admin = _clean_token(cfg.admin_token)
         if cfg.require_auth and not admin:
             raise ValueError("REBOT_REQUIRE_AUTH=1 requires a non-empty REBOT_ADMIN_TOKEN")
-        if admin and trigger and hmac.compare_digest(admin, trigger):
+        if trigger is not None and not trigger.isascii():
+            raise ValueError("REBOT_TRIGGER_TOKEN must contain ASCII characters only")
+        if admin is not None and not admin.isascii():
+            raise ValueError("REBOT_ADMIN_TOKEN must contain ASCII characters only")
+        if admin and trigger and safe_compare_secret(admin, trigger):
             raise ValueError("REBOT_ADMIN_TOKEN and REBOT_TRIGGER_TOKEN must not be equal")
         origins: set[str] = set()
         for entry in cfg.allowed_origins:
@@ -284,9 +293,9 @@ def authenticate_scope(scope: dict, auth_cfg: AuthConfig) -> tuple[Role, AuthSou
         token = parts[1].strip()
         if not token:
             return "none", "bearer"
-        if auth_cfg.admin_token and hmac.compare_digest(token, auth_cfg.admin_token):
+        if auth_cfg.admin_token and safe_compare_secret(token, auth_cfg.admin_token):
             return "admin", "bearer"
-        if auth_cfg.trigger_token and hmac.compare_digest(token, auth_cfg.trigger_token):
+        if auth_cfg.trigger_token and safe_compare_secret(token, auth_cfg.trigger_token):
             return "trigger", "bearer"
         return "none", "bearer"
 

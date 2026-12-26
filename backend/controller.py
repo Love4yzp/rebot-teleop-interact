@@ -1280,10 +1280,12 @@ class Controller:
                 out[k] = v
         return out
 
-    def _broadcast_to_slaves(self, js: dict[str, float]) -> bool:
+    def _broadcast_to_slaves(self, js: dict[str, float], owner_run_id: Optional[str] = None) -> bool:
         with self.lock:
             slaves = list(self.slaves)
             if not slaves or self.mode in ("paused", "offline", "released") or self._recovering:
+                return False
+            if owner_run_id is not None and self._active_run_id != owner_run_id:
                 return False
         safe_js = clamp_joint_states_rad(js)
         for slave in slaves:
@@ -2622,31 +2624,36 @@ class Controller:
     # ------------------------------------------------------------------
     def _send_safely(self, target_js: dict[str, float], dt: float, source: str) -> Optional[dict[str, float]]:
         send_js = self._apply_safety(target_js, dt, source=source)
+        with self.lock:
+            owner_run_id = self._active_run_id
+            owner_is_end_home = self._home_is_end
         if send_js is None:
             with self.lock:
-                self._finish_run_locked(self._active_run_id, "failed", "safety_gate")
+                if owner_run_id is not None and self._active_run_id == owner_run_id:
+                    self._finish_run_locked(owner_run_id, "failed", "safety_gate")
             self.pause()
             return None
         try:
-            sent_ok = self._broadcast_to_slaves(send_js)
+            sent_ok = self._broadcast_to_slaves(send_js, owner_run_id=owner_run_id)
         except (serial.SerialException, OSError) as e:
             with self.lock:
-                self._finish_run_locked(self._active_run_id, "failed", "send_failed")
+                if owner_run_id is not None and self._active_run_id == owner_run_id:
+                    self._finish_run_locked(owner_run_id, "failed", "send_failed")
             self._handle_slave_disconnect(str(e))
             return None
         except Exception:
             with self.lock:
-                self._finish_run_locked(self._active_run_id, "failed", "send_failed")
+                if owner_run_id is not None and self._active_run_id == owner_run_id:
+                    self._finish_run_locked(owner_run_id, "failed", "send_failed")
             raise
         with self.lock:
-            if self._active_run_id is not None and self._home_is_end:
+            if (
+                owner_run_id is not None
+                and owner_is_end_home
+                and self._active_run_id == owner_run_id
+                and self._home_is_end
+            ):
                 self._active_run_last_send_ok = bool(sent_ok)
-            pending_id = self._complete_run_after_send
-            if pending_id is not None:
-                if sent_ok:
-                    self._finish_run_locked(pending_id, "completed", "completed")
-                else:
-                    self._finish_run_locked(pending_id, "failed", "send_failed")
         return send_js if sent_ok else None
 
     def run(self) -> None:

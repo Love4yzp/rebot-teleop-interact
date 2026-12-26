@@ -7,7 +7,6 @@ when no USB arms are plugged in.
 from __future__ import annotations
 
 import asyncio
-import hmac
 import logging
 import threading
 from contextlib import asynccontextmanager
@@ -28,6 +27,7 @@ from .auth import (
     build_clear_cookie_header,
     build_set_cookie_header,
     mint_session_cookie,
+    safe_compare_secret,
 )
 from .config import Config
 from .controller import Controller, ControllerError, TriggerError
@@ -174,7 +174,7 @@ def build_app(cfg: Config | None = None) -> FastAPI:
 
     @app.post("/api/auth/login", response_model=AuthStatusResponse)
     async def auth_login(request: Request, body: AuthLoginRequest):
-        if not auth_cfg.admin_token or not hmac.compare_digest(body.token, auth_cfg.admin_token):
+        if not auth_cfg.admin_token or not safe_compare_secret(body.token, auth_cfg.admin_token):
             return JSONResponse(
                 status_code=401,
                 content={"code": "UNAUTHORIZED", "message": "管理员令牌无效"},
