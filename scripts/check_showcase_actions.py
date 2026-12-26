@@ -1,11 +1,13 @@
-"""Read-only validator for showroom actions (acceptance A53).
+"""Read-only validator for showroom actions (acceptance A53, contract v1.1).
 
 Checks:
 1. Required action keys exist (default: ``dance,lift``) and no duplicate keys exist.
 2. Each checked action has non-empty frames with finite, strictly increasing timestamps.
-3. All 6 arm joints (joint1..joint6) are present and finite on every frame (and gripper if present).
-4. First and last frames have all 6 arm joints within ``--home-tol`` rad of 0.0 (default 0.08).
-5. Adjacent frame joint speeds are within ``--max-vel`` rad/s (default 4.0 / REBOT_MAX_JOINT_VEL).
+3. All 6 arm joints (joint1..joint6) are present, finite, and within joint rad limits
+   (and ``gripper`` when present).
+4. Adjacent frame joint speeds are within ``--max-vel`` rad/s (default 4.0 / REBOT_MAX_JOINT_VEL).
+5. First and last frame distances from zero are printed as informational output only
+   (never cause failure — auto-homing is handled by ``/api/trigger``).
 
 Exit code: 0 when all checks pass, 1 when any check fails. Never modifies files.
 """
@@ -19,8 +21,13 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from backend.pipermate import JOINT_RAD_LIMITS  # noqa: E402
+
 ARM_JOINTS = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
-DEFAULT_HOME_TOL_RAD = 0.08
 DEFAULT_MAX_VEL_RAD_S = 4.0
 
 
@@ -52,16 +59,27 @@ def _load_actions(actions_dir: Path) -> tuple[list[dict], list[str]]:
     return loaded, errors
 
 
+def _max_zero_dist(js: dict) -> tuple[float, str]:
+    worst = 0.0
+    worst_joint = ARM_JOINTS[0]
+    for j in ARM_JOINTS:
+        v = abs(float(js[j]))
+        if v >= worst:
+            worst = v
+            worst_joint = j
+    return worst, worst_joint
+
+
 def check_actions(
     recordings_path: Path,
     required_keys: Iterable[str] = ("dance", "lift"),
-    home_tol_rad: float = DEFAULT_HOME_TOL_RAD,
     max_vel_rad_s: float = DEFAULT_MAX_VEL_RAD_S,
-) -> tuple[bool, list[str]]:
+) -> tuple[bool, list[str], list[str]]:
     actions_dir = _resolve_actions_dir(recordings_path)
     actions, errors = _load_actions(actions_dir)
+    infos: list[str] = []
     if not actions_dir.is_dir():
-        return False, errors
+        return False, errors, infos
 
     by_key: dict[str, list[dict]] = {}
     for act in actions:
@@ -94,7 +112,8 @@ def check_actions(
             continue
 
         prev_t: float | None = None
-        prev_js: dict[str, float] | None = None
+        prev_js: dict | None = None
+        first_valid_js: dict | None = None
         for idx, frame in enumerate(frames):
             if not isinstance(frame, dict):
                 errors.append(f"{label} 帧 {idx}: 不是对象")
@@ -119,11 +138,25 @@ def check_actions(
             if bad_joints:
                 errors.append(f"{label} 帧 {idx}: 臂关节缺失或非有限值 ({', '.join(bad_joints)})")
                 break
+
+            out_of_limit: list[str] = []
+            for j in ARM_JOINTS:
+                lo, hi = JOINT_RAD_LIMITS[j]
+                val = float(js[j])
+                if val < lo or val > hi:
+                    out_of_limit.append(f"{j}={val:.4f} not in [{lo:.3f}, {hi:.3f}]")
             if "gripper" in js:
                 g = js["gripper"]
                 if not isinstance(g, (int, float)) or isinstance(g, bool) or not math.isfinite(g):
                     errors.append(f"{label} 帧 {idx}: gripper 非有限值 ({g!r})")
                     break
+                glo, ghi = JOINT_RAD_LIMITS["gripper"]
+                gv = float(g)
+                if gv < glo or gv > ghi:
+                    out_of_limit.append(f"gripper={gv:.4f} not in [{glo:.3f}, {ghi:.3f}]")
+            if out_of_limit:
+                errors.append(f"{label} 帧 {idx}: 关节超限 ({'; '.join(out_of_limit)})")
+                break
 
             if prev_t is not None and prev_js is not None:
                 dt = t - prev_t
@@ -137,29 +170,21 @@ def check_actions(
                             f"{label} 帧 {idx}: {j} 速度超限 ({vel:.3f} > {max_vel_rad_s:.3f} rad/s)"
                         )
             else:
-                # First frame home check
-                for j in ARM_JOINTS:
-                    val = float(js[j])
-                    if abs(val) > home_tol_rad:
-                        errors.append(
-                            f"{label} 首帧: {j}={val:.4f} rad 距零超过容差 {home_tol_rad:.3f}"
-                        )
+                first_valid_js = js
 
             prev_t = t
             prev_js = js
 
-        # Last frame home check (only if last frame itself was valid)
-        if prev_js is not None and isinstance(frames[-1], dict):
-            last_js = frames[-1].get("joint_states")
-            if last_js is prev_js:
-                for j in ARM_JOINTS:
-                    val = float(last_js[j])
-                    if abs(val) > home_tol_rad:
-                        errors.append(
-                            f"{label} 末帧: {j}={val:.4f} rad 距零超过容差 {home_tol_rad:.3f}"
-                        )
+        # Informational distance-from-zero report (never fails under contract v1.1)
+        if first_valid_js is not None and prev_js is not None:
+            d_first, j_first = _max_zero_dist(first_valid_js)
+            d_last, j_last = _max_zero_dist(prev_js)
+            infos.append(
+                f"{label}: 首帧距零最大 {d_first:.4f} rad ({j_first}), "
+                f"末帧距零最大 {d_last:.4f} rad ({j_last}) [仅信息输出]"
+            )
 
-    return len(errors) == 0, errors
+    return len(errors) == 0, errors, infos
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -171,7 +196,9 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             pass
 
-    parser = argparse.ArgumentParser(description="只读校验展厅动作文件（key、始末位、有限值、速度限值）")
+    parser = argparse.ArgumentParser(
+        description="只读校验展厅动作文件（key、完整性/有限值、关节限位、速度限值；始末距零仅作信息输出）"
+    )
     parser.add_argument(
         "--dir",
         type=Path,
@@ -184,12 +211,6 @@ def main(argv: list[str] | None = None) -> int:
         help="必需存在的动作 key，逗号分隔（默认: dance,lift）",
     )
     parser.add_argument(
-        "--home-tol",
-        type=float,
-        default=DEFAULT_HOME_TOL_RAD,
-        help=f"首末帧 6 轴距零容差 rad（默认: {DEFAULT_HOME_TOL_RAD}）",
-    )
-    parser.add_argument(
         "--max-vel",
         type=float,
         default=default_max_vel,
@@ -197,12 +218,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    ok, errors = check_actions(
+    ok, errors, infos = check_actions(
         recordings_path=args.dir,
         required_keys=args.required_keys.split(","),
-        home_tol_rad=args.home_tol,
         max_vel_rad_s=args.max_vel,
     )
+    for info in infos:
+        print(f"INFO: {info}")
     if ok:
         print(f"OK: {args.dir} 展厅动作校验通过 (keys={args.required_keys})")
         return 0

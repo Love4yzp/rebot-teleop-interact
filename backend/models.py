@@ -14,6 +14,7 @@ PlayMode = Literal["loop", "once"]
 TransitionKind = Literal["to_action", "to_follow", "to_record", "to_home"]
 RecoverPhase = Literal["homing", "handshake"]
 RunStatus = Literal["running", "completed", "stopped", "failed"]
+RunPhase = Literal["homing_start", "approach", "playing", "homing_end"]
 AuthMode = Literal["open", "token"]
 ControllerMode = Literal[
     "offline",
@@ -114,6 +115,7 @@ class RunStatusResponse(BaseModel):
     action: str
     request_id: str
     status: RunStatus
+    phase: Optional[RunPhase] = None
     reason: Optional[str] = None
     started_at: str
     ended_at: Optional[str] = None

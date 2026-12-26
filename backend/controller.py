@@ -33,7 +33,7 @@ import serial
 import serial.tools.list_ports
 
 from .config import Config
-from .models import Action, ControllerMode, PlayMode, RunStatus, TransitionKind
+from .models import Action, ControllerMode, PlayMode, RunPhase, RunStatus, TransitionKind
 from .pipermate import (
     PiPER_MateAgilex,
     clamp_joint_states_rad,
@@ -68,6 +68,23 @@ def _require_home_pose(measured: dict[str, float]) -> None:
     ]
     if bad:
         raise RuntimeError(f"未确认从臂回零到位，保持使能 ({', '.join(bad)})")
+
+
+def _is_at_home(measured: dict[str, float]) -> bool:
+    return all(
+        isinstance(measured.get(joint), (int, float))
+        and math.isfinite(measured[joint])
+        and abs(float(measured[joint])) <= HOME_POSITION_TOLERANCE_RAD
+        for joint in ARM_JOINTS
+    )
+
+
+def _home_target_keeping_gripper(from_js: dict[str, float]) -> dict[str, float]:
+    target = {k: 0.0 for k in ALL_JOINTS}
+    grip = from_js.get("gripper")
+    if isinstance(grip, (int, float)) and math.isfinite(grip):
+        target["gripper"] = float(grip)
+    return clamp_joint_states_rad(target)
 
 # Cooldown before re-probing a CH340 port that did not answer as a FashionStar leader
 _MASTER_PROBE_COOLDOWN_S = 15.0
@@ -614,12 +631,17 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+_HOME_SETTLE_S = 0.35
+_HOME_MAX_VEL_RAD_S = 0.6
+
+
 @dataclass
 class RunRecord:
     run_id: str
     action: str
     request_id: str
     status: RunStatus
+    phase: Optional[RunPhase]
     reason: Optional[str]
     started_at: str
     ended_at: Optional[str]
@@ -631,6 +653,7 @@ class RunRecord:
             "action": self.action,
             "request_id": self.request_id,
             "status": self.status,
+            "phase": self.phase,
             "reason": self.reason,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
@@ -737,6 +760,9 @@ class Controller:
         self._request_id_to_run: dict[str, str] = {}
         self._active_reservation: Optional[_TriggerReservation] = None
         self._active_run_id: Optional[str] = None
+        self._active_run_last_send_ok: bool = False
+        self._home_next_action: Optional[Action] = None
+        self._home_is_end: bool = False
         self._complete_run_after_send: Optional[str] = None
 
     def set_external_mode_provider(self, fn) -> None:
@@ -1290,6 +1316,13 @@ class Controller:
             if rec is not None and self._request_id_to_run.get(rec.request_id) == rid:
                 self._request_id_to_run.pop(rec.request_id, None)
 
+    def _set_run_phase_locked(self, run_id: Optional[str], phase: Optional[RunPhase]) -> None:
+        if not run_id:
+            return
+        rec = self._runs.get(run_id)
+        if rec is not None and rec.status == "running":
+            rec.phase = phase
+
     def _finish_run_locked(
         self,
         run_id: Optional[str],
@@ -1301,10 +1334,12 @@ class Controller:
         rec = self._runs.get(run_id)
         if rec is not None and rec.status == "running":
             rec.status = status
+            rec.phase = None
             rec.reason = reason
             rec.ended_at = _now_iso()
         if self._active_run_id == run_id:
             self._active_run_id = None
+            self._active_run_last_send_ok = False
         if self._complete_run_after_send == run_id:
             self._complete_run_after_send = None
         self._evict_runs_locked()
@@ -1337,16 +1372,83 @@ class Controller:
         if self.mode != "standby":
             raise TriggerError(409, "ARM_BUSY", "机械臂不在待机状态")
 
-    def _estimate_trigger_duration(self, from_js: dict[str, float], action: Action) -> float:
+    def _estimate_trigger_duration(
+        self,
+        from_js: dict[str, float],
+        action: Action,
+        include_start_home: Optional[bool] = None,
+    ) -> float:
         if not action.frames:
             return 0.0
+        need_start_home = (not _is_at_home(from_js)) if include_start_home is None else include_start_home
+        if need_start_home:
+            start_home_js = _home_target_keeping_gripper(from_js)
+            start_home_s = (
+                self._adaptive_duration(
+                    from_js,
+                    start_home_js,
+                    self.cfg.home_disable_time_s,
+                    max_vel_rad_s=_HOME_MAX_VEL_RAD_S,
+                )
+                + _HOME_SETTLE_S
+            )
+            approach_from = start_home_js
+        else:
+            start_home_s = 0.0
+            approach_from = from_js
+
         raw_first = action.frames[0]["joint_states"]
-        to_js = clamp_joint_states_rad(deepcopy(raw_first))
-        if "gripper" not in to_js:
-            to_js["gripper"] = float(from_js.get("gripper", 0.0))
-        trans_s = self._adaptive_duration(from_js, to_js, self.cfg.transition_time_s)
+        first_js = clamp_joint_states_rad(deepcopy(raw_first))
+        if "gripper" not in first_js:
+            first_js["gripper"] = float(approach_from.get("gripper", 0.0))
+        approach_s = self._adaptive_duration(approach_from, first_js, self.cfg.transition_time_s)
         action_s = float(action.frames[-1]["t"]) if len(action.frames) > 1 else 0.0
-        return round(trans_s + max(0.0, action_s), 3)
+
+        raw_last = action.frames[-1]["joint_states"]
+        last_js = clamp_joint_states_rad(deepcopy(raw_last))
+        if "gripper" not in last_js:
+            last_js["gripper"] = float(first_js.get("gripper", 0.0))
+        end_home_js = _home_target_keeping_gripper(last_js)
+        end_home_s = (
+            self._adaptive_duration(
+                last_js,
+                end_home_js,
+                self.cfg.home_disable_time_s,
+                max_vel_rad_s=_HOME_MAX_VEL_RAD_S,
+            )
+            + _HOME_SETTLE_S
+        )
+        return round(start_home_s + approach_s + max(0.0, action_s) + end_home_s, 3)
+
+    def _measure_slave_pose_for_trigger(self, fallback_js: dict[str, float]) -> dict[str, float]:
+        """Read fresh measured slave pose outside controller.lock."""
+        with self.lock:
+            slaves = list(self.slaves)
+        if not slaves:
+            raise TriggerError(409, "ARM_OFFLINE", "从臂未连接")
+        measured: dict[str, float] = {}
+        for s in slaves:
+            try:
+                m = s.refresh_and_get_measured_joint_states(require_arm_joints=not self.cfg.mock)
+            except Exception as e:  # noqa: BLE001
+                raise TriggerError(503, "ARM_FAULT", f"读取从臂实测位姿失败: {e}") from e
+            if m and not measured:
+                measured = m
+        missing = [
+            j
+            for j in ARM_JOINTS
+            if not isinstance(measured.get(j), (int, float)) or not math.isfinite(measured[j])
+        ]
+        if missing:
+            raise TriggerError(503, "ARM_FAULT", f"从臂实测位姿不完整: {', '.join(missing)}")
+        full = {j: float(measured[j]) for j in ARM_JOINTS}
+        g = measured.get("gripper")
+        if isinstance(g, (int, float)) and math.isfinite(g):
+            full["gripper"] = float(g)
+        else:
+            fb_g = fallback_js.get("gripper", 0.0)
+            full["gripper"] = float(fb_g) if isinstance(fb_g, (int, float)) and math.isfinite(fb_g) else 0.0
+        return clamp_joint_states_rad(full)
 
     def _lookup_request_id_locked(
         self,
@@ -1431,10 +1533,10 @@ class Controller:
                 return dict(wait_res.outcome_run), True
             raise TriggerError(503, "ARM_FAULT", "并发预约未返回结果")
 
-        # Step 4: enable slave torque outside controller.lock
+        # Step 4: enable slave torque & read fresh measured pose outside controller.lock
         try:
             try:
-                from_js = self._ensure_slave_torque()
+                torque_js = self._ensure_slave_torque()
             except Exception as e:  # noqa: BLE001
                 err = TriggerError(503, "ARM_FAULT", f"使能力矩失败: {e}")
                 with self.lock:
@@ -1442,6 +1544,23 @@ class Controller:
                         self._active_reservation = None
                     res.outcome_error = err
                 raise err from e
+
+            # Skip serial pose read if reservation was already cancelled during enable_torque
+            with self.lock:
+                already_cancelled = res.cancelled_reason is not None
+
+            from_js: dict[str, float] = est_from
+            if not already_cancelled:
+                try:
+                    from_js = self._measure_slave_pose_for_trigger(torque_js)
+                except TriggerError as err:
+                    with self.lock:
+                        if res.cancelled_reason is None:
+                            if self._active_reservation is res:
+                                self._active_reservation = None
+                            res.outcome_error = err
+                            raise
+                        # Reservation was cancelled concurrently; let Step 5 map the cancel reason
 
             # Step 5: re-verify reservation and commit under lock
             with self.lock:
@@ -1456,6 +1575,7 @@ class Controller:
                         action=action_key,
                         request_id=request_id,
                         status="stopped",
+                        phase=None,
                         reason="stopped",
                         started_at=now,
                         ended_at=now,
@@ -1484,12 +1604,17 @@ class Controller:
                     raise
 
                 self._stop_active_locked(cancel_run_reason=None)
-                expected_duration_s = self._estimate_trigger_duration(from_js, action)
+                need_start_home = not _is_at_home(from_js)
+                initial_phase: RunPhase = "homing_start" if need_start_home else "approach"
+                expected_duration_s = self._estimate_trigger_duration(
+                    from_js, action, include_start_home=need_start_home
+                )
                 run = RunRecord(
                     run_id=res.run_id,
                     action=action_key,
                     request_id=request_id,
                     status="running",
+                    phase=initial_phase,
                     reason=None,
                     started_at=_now_iso(),
                     ended_at=None,
@@ -1497,6 +1622,7 @@ class Controller:
                 )
                 self._store_run_locked(run)
                 self._active_run_id = run.run_id
+                self._active_run_last_send_ok = False
                 self._complete_run_after_send = None
                 self.play_queue = [action]
                 self.play_queue_index = 0
@@ -1504,12 +1630,19 @@ class Controller:
                 self.playback_origin = "standby"
                 self.playback_loop_count = 0
                 self.last_error = None
-                self._begin_transition_to_action_locked(
-                    from_js=from_js,
-                    action=action,
-                    play_mode="once",
-                    min_duration_s=self.cfg.transition_time_s,
-                )
+                if need_start_home:
+                    self._begin_home_transition_locked(
+                        from_js=from_js,
+                        next_action=action,
+                        is_end=False,
+                    )
+                else:
+                    self._begin_transition_to_action_locked(
+                        from_js=from_js,
+                        action=action,
+                        play_mode="once",
+                        min_duration_s=self.cfg.transition_time_s,
+                    )
                 res.outcome_run = run.to_dict()
                 return dict(res.outcome_run), False
         finally:
@@ -1994,6 +2127,9 @@ class Controller:
         self.transition_target_mode = None
         self._transition_disable_on_finish = False
         self._home_settle_until = None
+        self._home_next_action = None
+        self._home_is_end = False
+        self._active_run_last_send_ok = False
         self.return_start_time = None
         self.return_from_js = None
 
@@ -2044,12 +2180,50 @@ class Controller:
             self.play_queue_index + 1, max(1, len(self.play_queue)),
         )
 
+    def _begin_home_transition_locked(
+        self,
+        from_js: dict[str, float],
+        next_action: Optional[Action],
+        is_end: bool,
+    ) -> None:
+        home_js = _home_target_keeping_gripper(from_js)
+        duration = self._adaptive_duration(
+            from_js, home_js, self.cfg.home_disable_time_s, max_vel_rad_s=_HOME_MAX_VEL_RAD_S
+        )
+        self.transition_kind = "to_home"
+        self.transition_start_time = time.monotonic()
+        self.transition_duration_s = duration
+        self._transition_duration_locked = True
+        self.transition_from_js = deepcopy(from_js)
+        self.transition_to_js = home_js
+        self._transition_disable_on_finish = False
+        self._home_settle_until = None
+        self._home_next_action = next_action
+        self._home_is_end = is_end
+        self._active_run_last_send_ok = False
+        self.current_action = None
+        self.play_start_time = None
+        self.play_index = 0
+        self.mode = "transition"
+        self._set_run_phase_locked(
+            self._active_run_id,
+            "homing_end" if is_end else "homing_start",
+        )
+        log.info(
+            "Trigger auto-home (%s) over %.2fs (keeping gripper=%.3f)",
+            "end" if is_end else "start",
+            duration,
+            home_js.get("gripper", 0.0),
+        )
+
     def _begin_playback_locked(self, action: Action, mode: PlayMode) -> None:
         self.current_action = action
         self.current_play_mode = mode
         self.play_start_time = time.monotonic()
         self.play_index = 0
         self.mode = "playback"
+        if self._active_run_id is not None:
+            self._set_run_phase_locked(self._active_run_id, "playing")
         log.info(
             "Playback start: %s (%s, %.2fs, %s, queue=%d/%d)",
             action.id, action.name, action.duration_s, mode,
@@ -2155,15 +2329,44 @@ class Controller:
             alpha = elapsed / T
 
             if kind == "to_home" and alpha >= 1.0:
-                # Hold at 0.0 for 0.35s so motors physically settle before disabling torque
+                # Hold at 0.0 for 0.35s so motors physically settle before finishing
                 if self._home_settle_until is None:
-                    self._home_settle_until = time.monotonic() + 0.35
+                    self._home_settle_until = time.monotonic() + _HOME_SETTLE_S
+                    if self._home_is_end:
+                        self._active_run_last_send_ok = False
                     return deepcopy(to_js), False
                 if time.monotonic() < self._home_settle_until:
+                    if self._home_is_end:
+                        self._active_run_last_send_ok = False
                     return deepcopy(to_js), False
                 disable_after = self._transition_disable_on_finish
                 if disable_after:
                     return None, True
+                next_action = self._home_next_action
+                if next_action is not None:
+                    self._home_next_action = None
+                    self._home_settle_until = None
+                    self._home_is_end = False
+                    self._set_run_phase_locked(self._active_run_id, "approach")
+                    self._begin_transition_to_action_locked(
+                        from_js=deepcopy(to_js),
+                        action=next_action,
+                        play_mode="once",
+                        min_duration_s=self.cfg.transition_time_s,
+                    )
+                    return deepcopy(to_js), False
+                if self._home_is_end:
+                    run_id = self._active_run_id
+                    last_ok = self._active_run_last_send_ok
+                    if last_ok:
+                        self._finish_run_locked(run_id, "completed", "completed")
+                        log.info("Trigger end-home completed → standby (torque kept)")
+                    else:
+                        self._finish_run_locked(run_id, "failed", "send_failed")
+                        log.warning("Trigger end-home finished without confirmed final send")
+                    self._stop_active_locked(cancel_run_reason=None)
+                    self.mode = "standby"
+                    return None, False
                 self._stop_active_locked()
                 self.mode = "standby"
                 return None, False
@@ -2194,6 +2397,8 @@ class Controller:
                     self._begin_record_locked(pending_name)
                     return deepcopy(to_js), False
 
+            if kind == "to_home" and self._home_is_end:
+                self._active_run_last_send_ok = False
             return self._blend(from_js, to_js, alpha), False
 
     def _finish_home_and_disable(self) -> None:
@@ -2258,14 +2463,19 @@ class Controller:
                     return actual_pose
 
                 # "once" finished
+                if self._active_run_id is not None:
+                    # Triggered playback always finishes with auto-home (keeping gripper & torque)
+                    self._begin_home_transition_locked(
+                        from_js=actual_pose,
+                        next_action=None,
+                        is_end=True,
+                    )
+                    return actual_pose
                 origin = self.playback_origin
                 if origin == "follow" and self.master is not None:
                     self._begin_return_to_follow_locked()
                 else:
-                    pending_id = self._active_run_id
                     self._stop_active_locked(cancel_run_reason=None)
-                    if pending_id is not None:
-                        self._complete_run_after_send = pending_id
                     self.mode = "standby"
                     log.info("Once playback completed → standby")
                 return target_end
@@ -2429,6 +2639,8 @@ class Controller:
                 self._finish_run_locked(self._active_run_id, "failed", "send_failed")
             raise
         with self.lock:
+            if self._active_run_id is not None and self._home_is_end:
+                self._active_run_last_send_ok = bool(sent_ok)
             pending_id = self._complete_run_after_send
             if pending_id is not None:
                 if sent_ok:
