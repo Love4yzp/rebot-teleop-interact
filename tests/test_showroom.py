@@ -86,11 +86,19 @@ def _make_keyed_action(
     duration: float = 0.08,
     default_play_mode: str = "once",
     peak_j1: float = 0.05,
+    start_j1: float = 0.0,
+    end_j1: float = 0.0,
+    gripper: float = 0.0,
 ):
+    def _p(j1: float) -> dict[str, float]:
+        d = _pose(j1)
+        d["gripper"] = gripper
+        return d
+
     frames = [
-        {"t": 0.0, "joint_states": _pose(0.0)},
-        {"t": duration / 2, "joint_states": _pose(peak_j1)},
-        {"t": duration, "joint_states": _pose(0.0)},
+        {"t": 0.0, "joint_states": _p(start_j1)},
+        {"t": duration / 2, "joint_states": _p(peak_j1)},
+        {"t": duration, "joint_states": _p(end_j1)},
     ]
     action = lib.create(frames=frames, name=name, default_play_mode=default_play_mode)
     if key is not None:
@@ -815,6 +823,7 @@ def test_a24_idempotency_table_bounded_preserves_running(tmp_path: Path):
             action="dance",
             request_id=f"req-done-{i:04d}",
             status="completed",
+            phase=None,
             reason="completed",
             started_at="2026-01-01T00:00:00Z",
             ended_at="2026-01-01T00:00:01Z",
@@ -1030,39 +1039,57 @@ def test_a28_enable_torque_failure_returns_503_and_clears_reservation(tmp_path: 
 # ---------------------------------------------------------------------------
 
 def test_a30_completed_only_after_last_frame_sent_and_failure_marks_failed(tmp_path: Path):
-    """A30: Run stays running until last frame send succeeds; send failure marks failed."""
+    """A30: Run becomes completed only after ending-home's final send succeeds; send failure marks failed."""
     lib = ActionLibrary(tmp_path)
-    _make_keyed_action(lib, "舞", key="dance", duration=0.04)
+    _make_keyed_action(lib, "舞", key="dance", duration=0.04, start_j1=0.0, end_j1=0.3, peak_j1=0.3)
     ctrl = Controller(_make_cfg(tmp_path), lib)
     ctrl.probe_hardware_once()
 
-    # Case 1: normal completion only AFTER _send_safely runs
+    # Case 1: normal completion only AFTER homing_end's last instruction is actually sent
     run, _ = ctrl.trigger_action("dance", "ok-send")
-    assert _step_until(ctrl, lambda: ctrl.mode == "playback", timeout_s=1.0)
-    ctrl.play_start_time = time.monotonic() - 10.0  # force past final frame
-    last_frame = ctrl._update_playback()
-    assert last_frame is not None
-    assert ctrl.mode == "standby"
-    # Critical invariant: NOT completed yet before _send_safely!
+    assert _step_until(ctrl, lambda: ctrl.get_run(run["run_id"])["phase"] == "homing_end", timeout_s=2.0)
+    ctrl.transition_start_time = time.monotonic() - 10.0
+    final_frame, _ = ctrl._update_transition()
+    assert final_frame is not None
+    # Still running until final frame is sent and settle completes
     assert ctrl.get_run(run["run_id"])["status"] == "running"
-    ctrl._send_safely(last_frame, 0.02, source="playback")
-    assert ctrl.get_run(run["run_id"])["status"] == "completed"
+    assert ctrl.get_run(run["run_id"])["phase"] == "homing_end"
+    assert ctrl._send_safely(final_frame, 0.02, source="transition") is not None
+    assert ctrl.get_run(run["run_id"])["status"] == "running"
 
-    # Case 2: last-frame send fails -> failed
+    # Now advance past settle without sending another frame -> transitions to completed
+    ctrl._home_settle_until = time.monotonic() - 0.01
+    last_out, should_disable = ctrl._update_transition()
+    assert last_out is None and should_disable is False
+    rec_ok = ctrl.get_run(run["run_id"])
+    assert rec_ok["status"] == "completed" and rec_ok["phase"] is None
+    assert ctrl.mode == "standby" and ctrl.slaves[0].torque_enabled is True
+
+    # Case 2: ending-home final instruction NOT sent -> failed (never falsely completed)
+    run_skip, _ = ctrl.trigger_action("dance", "skip-final-send")
+    assert _step_until(ctrl, lambda: ctrl.get_run(run_skip["run_id"])["phase"] == "homing_end", timeout_s=2.0)
+    ctrl.transition_start_time = time.monotonic() - 10.0
+    skipped_frame, _ = ctrl._update_transition()
+    assert skipped_frame is not None
+    ctrl._home_settle_until = time.monotonic() - 0.01
+    ctrl._update_transition()
+    rec_skip = ctrl.get_run(run_skip["run_id"])
+    assert rec_skip["status"] == "failed" and rec_skip["reason"] == "send_failed"
+
+    # Case 3: ending-home last-frame send raises -> failed
     run2, _ = ctrl.trigger_action("dance", "fail-send")
-    assert _step_until(ctrl, lambda: ctrl.mode == "playback", timeout_s=1.0)
-    ctrl.play_start_time = time.monotonic() - 10.0
-    last_frame2 = ctrl._update_playback()
+    assert _step_until(ctrl, lambda: ctrl.get_run(run2["run_id"])["phase"] == "homing_end", timeout_s=2.0)
+    ctrl.transition_start_time = time.monotonic() - 10.0
+    last_frame2, _ = ctrl._update_transition()
     assert last_frame2 is not None
-    assert ctrl.get_run(run2["run_id"])["status"] == "running"
 
     def boom(_js):
-        raise OSError("USB disconnected on final frame")
+        raise OSError("USB disconnected on final homing frame")
 
     ctrl.slaves[0].send_joint_states = boom
-    ctrl._send_safely(last_frame2, 0.02, source="playback")
+    ctrl._send_safely(last_frame2, 0.02, source="transition")
     final = ctrl.get_run(run2["run_id"])
-    assert final["status"] == "failed" and final["reason"] == "send_failed"
+    assert final["status"] == "failed" and final["reason"] == "send_failed" and final["phase"] is None
 
 
 def test_a31_stop_estop_disconnect_safety_gate_and_immutability(tmp_path: Path):
@@ -1225,15 +1252,20 @@ def test_a43_unspecified_ports_preserve_autodetect():
 # A53: Read-only showcase action checker script
 # ---------------------------------------------------------------------------
 
-def test_a53_check_showcase_actions_script(tmp_path: Path):
-    """A53: Validate keys, finite frames, home tolerance <=0.08 rad, velocity limits, and read-only behavior."""
+def test_a53_check_showcase_actions_script(tmp_path: Path, capsys):
+    """A53 (v1.1): Validate keys, completeness/finiteness, joint limits, velocity limits; home distance is info only."""
     lib = ActionLibrary(tmp_path)
-    dance = _make_keyed_action(lib, "跳舞", key="dance", duration=0.4, peak_j1=0.06)
+    # First/last frames deliberately far from zero — must PASS under v1.1 and print info
+    dance = _make_keyed_action(
+        lib, "跳舞", key="dance", duration=0.4, start_j1=0.35, peak_j1=0.45, end_j1=-0.25
+    )
     lift = _make_keyed_action(lib, "举手", key="lift", duration=0.4, peak_j1=0.05)
 
     dance_path = lib._path(dance.id)
     before_bytes = dance_path.read_bytes()
     assert check_showcase_actions.main(["--dir", str(tmp_path)]) == 0
+    captured = capsys.readouterr()
+    assert "INFO:" in captured.out and "0.3500 rad" in captured.out and "0.2500 rad" in captured.out
     assert dance_path.read_bytes() == before_bytes
 
     # Missing required key -> non-zero
@@ -1241,16 +1273,16 @@ def test_a53_check_showcase_actions_script(tmp_path: Path):
     assert check_showcase_actions.main(["--dir", str(tmp_path)]) == 1
     lib.update(lift.id, key="lift")
 
-    # Bad first/last pose (> 0.08 rad) -> non-zero
-    bad_home = json.loads(dance_path.read_text(encoding="utf-8"))
-    bad_home["frames"][0]["joint_states"]["joint1"] = 0.2
-    dance_path.write_text(json.dumps(bad_home), encoding="utf-8")
+    # Joint out of hardware limits -> non-zero
+    bad_lim = json.loads(before_bytes.decode("utf-8"))
+    bad_lim["frames"][0]["joint_states"]["joint1"] = 9.9
+    dance_path.write_text(json.dumps(bad_lim), encoding="utf-8")
     assert check_showcase_actions.main(["--dir", str(tmp_path)]) == 1
 
-    # Restore, then test velocity limit exceeded -> non-zero
+    # Velocity limit exceeded -> non-zero
     bad_vel = json.loads(before_bytes.decode("utf-8"))
     bad_vel["frames"][1]["t"] = 0.005
-    bad_vel["frames"][1]["joint_states"]["joint1"] = 0.5
+    bad_vel["frames"][1]["joint_states"]["joint1"] = 1.2
     dance_path.write_text(json.dumps(bad_vel), encoding="utf-8")
     assert check_showcase_actions.main(["--dir", str(tmp_path), "--max-vel", "4.0"]) == 1
 
@@ -1267,3 +1299,234 @@ def test_a53_check_showcase_actions_script(tmp_path: Path):
     dup_data["key"] = "dance"
     dup_path.write_text(json.dumps(dup_data), encoding="utf-8")
     assert check_showcase_actions.main(["--dir", str(tmp_path)]) == 1
+
+
+# ---------------------------------------------------------------------------
+# A60–A65: Contract v1.1 trigger auto-homing
+# ---------------------------------------------------------------------------
+
+def _advance_homing_if_active(ctrl: Controller) -> None:
+    if ctrl.mode == "transition" and ctrl.transition_kind == "to_home":
+        ctrl.transition_start_time = time.monotonic() - 10.0
+
+
+def test_a60_trigger_far_from_zero_walks_all_four_phases_and_keeps_torque(tmp_path: Path):
+    """A60: Action with start/end far from zero walks homing_start->approach->playing->homing_end->completed with torque kept."""
+    lib = ActionLibrary(tmp_path)
+    _make_keyed_action(
+        lib, "远端舞", key="dance", duration=0.06, start_j1=0.6, peak_j1=0.8, end_j1=-0.6, gripper=-0.4
+    )
+    ctrl = Controller(_make_cfg(tmp_path, home_disable_time_s=0.05, transition_time_s=0.04), lib)
+    ctrl.probe_hardware_once()
+
+    # Start measured pose away from zero
+    start_pose = _pose(0.5)
+    start_pose["gripper"] = -0.3
+    ctrl.slaves[0]._pose = dict(start_pose)
+    ctrl.last_output_joint_states = dict(start_pose)
+
+    run, dedup = ctrl.trigger_action("dance", "req-a60")
+    assert dedup is False
+    assert run["status"] == "running" and run["phase"] == "homing_start"
+    # Expected duration includes start homing + settle + approach + action + end homing + settle
+    assert run["expected_duration_s"] > (0.5 / 0.6 + 0.35 + 0.04 + 0.06 + 0.6 / 0.6 + 0.35 - 0.05)
+
+    seen_phases: list[str] = [run["phase"]]
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        _step_once(ctrl, 0.02)
+        rec = ctrl.get_run(run["run_id"])
+        if rec["phase"] and (not seen_phases or seen_phases[-1] != rec["phase"]):
+            seen_phases.append(rec["phase"])
+        if rec["status"] != "running":
+            break
+        # Advance simulated homing clock by one dt per tick (exercises full S-curve through _apply_safety)
+        if ctrl.mode == "transition" and ctrl.transition_kind == "to_home":
+            if ctrl._home_settle_until is not None:
+                ctrl._home_settle_until -= 0.05
+            elif ctrl.transition_start_time is not None:
+                ctrl.transition_start_time -= 0.02
+        time.sleep(0.002)
+
+    final = ctrl.get_run(run["run_id"])
+    assert seen_phases == ["homing_start", "approach", "playing", "homing_end"]
+    assert final["status"] == "completed" and final["phase"] is None
+    assert ctrl.mode == "standby"
+    assert ctrl.slaves[0].torque_enabled is True
+    end_pose = ctrl.slaves[0].get_measured_joint_states()
+    for j in ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6"):
+        assert abs(end_pose[j]) <= 0.01
+    # Gripper kept its value from the end of the action (-0.4)
+    assert math.isclose(end_pose["gripper"], -0.4, abs_tol=1e-6)
+
+
+def test_a61_trigger_starting_at_home_skips_homing_start(tmp_path: Path):
+    """A61: Starting within HOME_POSITION_TOLERANCE_RAD skips homing_start and goes straight to approach."""
+    lib = ActionLibrary(tmp_path)
+    _make_keyed_action(lib, "舞", key="dance", duration=0.05, start_j1=0.2, peak_j1=0.3, end_j1=0.2)
+    ctrl = Controller(_make_cfg(tmp_path, home_disable_time_s=0.04, transition_time_s=0.04), lib)
+    ctrl.probe_hardware_once()
+
+    near_zero = _pose(0.05)  # <= 0.08 rad
+    ctrl.slaves[0]._pose = dict(near_zero)
+    ctrl.last_output_joint_states = dict(near_zero)
+
+    run, _ = ctrl.trigger_action("dance", "req-a61")
+    assert run["phase"] == "approach"
+    assert ctrl.transition_kind == "to_action"
+
+
+def test_a62_trigger_after_mid_action_stop_homes_first(tmp_path: Path):
+    """A62: After stopping mid-action away from zero, the next trigger runs homing_start first."""
+    lib = ActionLibrary(tmp_path)
+    _make_keyed_action(lib, "舞", key="dance", duration=0.2, start_j1=0.5, peak_j1=0.6, end_j1=0.5)
+    ctrl = Controller(_make_cfg(tmp_path, home_disable_time_s=0.04, transition_time_s=0.04), lib)
+    ctrl.probe_hardware_once()
+
+    r1, _ = ctrl.trigger_action("dance", "req-a62-1")
+    assert r1["phase"] == "approach"
+    assert _step_until(ctrl, lambda: ctrl.get_run(r1["run_id"])["phase"] == "playing", timeout_s=2.0)
+    # Stop mid-action while arm is away from zero (~0.5 rad)
+    ctrl.stop_playback()
+    assert ctrl.get_run(r1["run_id"])["status"] == "stopped"
+    assert abs(ctrl.slaves[0].get_measured_joint_states()["joint1"]) > 0.08
+
+    # Next trigger MUST detect measured pose > 0.08 rad and run homing_start first
+    r2, _ = ctrl.trigger_action("dance", "req-a62-2")
+    assert r2["phase"] == "homing_start"
+    assert ctrl.transition_kind == "to_home"
+
+
+@pytest.mark.parametrize("target_phase", ["homing_start", "approach", "playing", "homing_end"])
+@pytest.mark.parametrize("event", ["stop", "estop", "disconnect"])
+def test_a63_cancel_in_all_four_phases_stops_immediately(
+    tmp_path: Path, target_phase: str, event: str
+):
+    """A63: Stop, estop, or disconnect in any of the 4 phases terminates immediately without continuing homing."""
+    lib = ActionLibrary(tmp_path)
+    _make_keyed_action(
+        lib, "舞", key="dance", duration=0.15, start_j1=0.4, peak_j1=0.5, end_j1=0.4
+    )
+    ctrl = Controller(_make_cfg(tmp_path, home_disable_time_s=0.05, transition_time_s=0.05), lib)
+    ctrl.probe_hardware_once()
+    ctrl.slaves[0]._pose = _pose(0.5)
+    ctrl.last_output_joint_states = _pose(0.5)
+
+    run, _ = ctrl.trigger_action("dance", f"a63-{target_phase}-{event}")
+    run_id = run["run_id"]
+
+    # Advance cleanly to the target phase
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and ctrl.get_run(run_id)["phase"] != target_phase:
+        _step_once(ctrl, 0.015)
+        if ctrl.mode == "transition" and ctrl.transition_kind == "to_home":
+            if ctrl._home_settle_until is not None and ctrl._active_run_last_send_ok:
+                ctrl._home_settle_until = time.monotonic() - 0.01
+            elif ctrl.transition_start_time is not None:
+                ctrl.transition_start_time = min(
+                    ctrl.transition_start_time, time.monotonic() - ctrl.transition_duration_s
+                )
+        time.sleep(0.01)
+    assert ctrl.get_run(run_id)["phase"] == target_phase
+
+    if event == "stop":
+        ctrl.stop_playback()
+        expected_status, expected_reason, expected_mode = "stopped", "stopped", "standby"
+    elif event == "estop":
+        ctrl.pause()
+        expected_status, expected_reason, expected_mode = "stopped", "estop", "paused"
+    else:
+        ctrl._handle_slave_disconnect("cable out")
+        expected_status, expected_reason, expected_mode = "failed", "slave_disconnected", "offline"
+
+    rec = ctrl.get_run(run_id)
+    assert rec["status"] == expected_status
+    assert rec["reason"] == expected_reason
+    assert rec["phase"] is None
+    assert ctrl.mode == expected_mode
+    assert ctrl._home_next_action is None
+    assert ctrl._home_is_end is False
+
+
+def test_a64_homing_speed_cap_gripper_preserved_and_busy_rejected(tmp_path: Path):
+    """A64: Homing caps speed at 0.6 rad/s, preserves gripper value in both homings, and rejects re-triggers with ARM_BUSY."""
+    lib = ActionLibrary(tmp_path)
+    _make_keyed_action(
+        lib, "夹爪舞", key="dance", duration=0.05, start_j1=0.6, peak_j1=0.6, end_j1=0.6, gripper=-0.8
+    )
+    ctrl = Controller(_make_cfg(tmp_path, home_disable_time_s=0.05, transition_time_s=0.04), lib)
+    ctrl.probe_hardware_once()
+
+    start_pose = _pose(1.2)
+    start_pose["gripper"] = -0.8
+    ctrl.slaves[0]._pose = dict(start_pose)
+    ctrl.last_output_joint_states = dict(start_pose)
+
+    run, _ = ctrl.trigger_action("dance", "req-a64")
+    assert run["phase"] == "homing_start"
+    # Duration cap: 1.2 rad / 0.6 rad/s = 2.0 s
+    assert ctrl.transition_duration_s >= 1.99
+    assert math.isclose(ctrl.transition_to_js["gripper"], -0.8, abs_tol=1e-6)
+    # Re-trigger during homing_start -> ARM_BUSY
+    with pytest.raises(TriggerError) as ei:
+        ctrl.trigger_action("dance", "req-a64-busy-start")
+    assert ei.value.status_code == 409 and ei.value.code == "ARM_BUSY"
+
+    # Advance to homing_end
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and ctrl.get_run(run["run_id"])["phase"] != "homing_end":
+        _step_once(ctrl, 0.015)
+        if ctrl.mode == "transition" and ctrl.transition_kind == "to_home":
+            if ctrl._home_settle_until is not None:
+                ctrl._home_settle_until = time.monotonic() - 0.01
+            elif ctrl.transition_start_time is not None:
+                ctrl.transition_start_time = min(
+                    ctrl.transition_start_time, time.monotonic() - ctrl.transition_duration_s
+                )
+        time.sleep(0.01)
+
+    assert ctrl.get_run(run["run_id"])["phase"] == "homing_end"
+    assert ctrl.transition_duration_s >= 0.99  # 0.6 / 0.6 = 1.0 s
+    assert math.isclose(ctrl.transition_to_js["gripper"], -0.8, abs_tol=1e-6)
+    # Re-trigger during homing_end -> ARM_BUSY
+    with pytest.raises(TriggerError) as ei2:
+        ctrl.trigger_action("dance", "req-a64-busy-end")
+    assert ei2.value.status_code == 409 and ei2.value.code == "ARM_BUSY"
+
+
+def test_a65_web_playback_once_loop_queue_unchanged(tmp_path: Path):
+    """A65: Web single/loop/queue playback do not insert auto-homing before or after."""
+    lib = ActionLibrary(tmp_path)
+    a1 = _make_keyed_action(lib, "网页1", key=None, duration=0.05, start_j1=0.5, peak_j1=0.5, end_j1=0.5)
+    a2 = _make_keyed_action(lib, "网页2", key=None, duration=0.05, start_j1=0.3, peak_j1=0.3, end_j1=0.3)
+    ctrl = Controller(_make_cfg(tmp_path, transition_time_s=0.04, queue_blend_time_s=0.04), lib)
+    ctrl.probe_hardware_once()
+
+    ctrl.slaves[0]._pose = _pose(0.4)
+    ctrl.last_output_joint_states = _pose(0.4)
+
+    # 1. Single once: starts directly with to_action, ends in standby at last pose (NOT zero)
+    ctrl.start_playback(a1.id, mode="once")
+    assert ctrl.transition_kind == "to_action"
+    assert _step_until(ctrl, lambda: ctrl.mode == "standby", timeout_s=2.0)
+    assert math.isclose(ctrl.slaves[0].get_measured_joint_states()["joint1"], 0.5, abs_tol=0.05)
+
+    # 2. Queue: blends directly a1 -> a2 -> standby at a2 end (no homing)
+    ctrl.start_playback_queue([a1.id, a2.id], mode="once")
+    assert ctrl.transition_kind == "to_action"
+    saw_a2 = False
+
+    def q_done():
+        nonlocal saw_a2
+        if ctrl.play_queue_index == 1:
+            saw_a2 = True
+        return saw_a2 and ctrl.mode == "standby"
+
+    assert _step_until(ctrl, q_done, timeout_s=3.0)
+    assert math.isclose(ctrl.slaves[0].get_measured_joint_states()["joint1"], 0.3, abs_tol=0.05)
+
+    # 3. Loop: stays away from home and loops directly
+    ctrl.start_playback(a1.id, mode="loop")
+    assert ctrl.transition_kind == "to_action"
+    assert _step_until(ctrl, lambda: ctrl.playback_loop_count >= 2, timeout_s=3.0)
+    assert ctrl.transition_kind != "to_home"
