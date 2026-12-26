@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { api, setUnauthorizedHandler } from "./api";
 import { useWs } from "./useWs";
 import { playCue } from "./sound";
-import type { ActionMeta, ExternalModeStatus, SettingsState } from "./types";
+import type { ActionMeta, AuthStatus, ExternalModeStatus, SettingsState } from "./types";
 import { ConfirmProvider } from "./components/ConfirmDialog";
 import { ToastProvider, useToast } from "./components/Toaster";
 import { StatusBanner } from "./components/StatusBanner";
@@ -30,7 +30,14 @@ export default function App() {
 
 function AppInner() {
   const toast = useToast();
-  const { connected, snapshot, modeStartTs } = useWs();
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [loginToken, setLoginToken] = useState("");
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginBusy, setLoginBusy] = useState(false);
+
+  const authReady = auth !== null;
+  const isAuthenticated = auth !== null && (auth.auth_mode === "open" || auth.authenticated);
+  const { connected, snapshot, modeStartTs } = useWs(isAuthenticated);
   const [actions, setActions] = useState<ActionMeta[]>([]);
   const [settings, setSettings] = useState<SettingsState>(DEFAULT_SETTINGS);
   const [externalModes, setExternalModes] = useState<ExternalModeStatus[]>([]);
@@ -41,6 +48,62 @@ function AppInner() {
   const [error, setError] = useState<string | null>(null);
   const lastModeRef = useRef<string | null>(null);
   const lastExtIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuth((prev) =>
+        prev?.auth_mode === "token" ? { auth_mode: "token", authenticated: false } : prev,
+      );
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .authStatus()
+      .then((status) => {
+        if (!cancelled) setAuth(status);
+      })
+      .catch(() => {
+        if (!cancelled) setAuth({ auth_mode: "open", authenticated: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLogin = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!loginToken.trim()) {
+        setLoginError("请输入管理员令牌");
+        return;
+      }
+      setLoginBusy(true);
+      setLoginError(null);
+      try {
+        const status = await api.login(loginToken.trim());
+        setLoginToken("");
+        setError(null);
+        setAuth(status);
+      } catch (err) {
+        setLoginError(err instanceof Error ? err.message : "登录失败");
+      } finally {
+        setLoginBusy(false);
+      }
+    },
+    [loginToken],
+  );
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      /* ignore */
+    }
+    setAuth({ auth_mode: "token", authenticated: false });
+  }, []);
 
   const toggleSelect = useCallback((id: string) => {
     setSelectedIds((prev) =>
@@ -93,8 +156,10 @@ function AppInner() {
   }, []);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (isAuthenticated) {
+      void refresh();
+    }
+  }, [isAuthenticated, refresh]);
 
   useEffect(() => {
     if (!snapshot) return;
@@ -239,9 +304,38 @@ function AppInner() {
   // Play is enabled whenever slave is online and controller is in standby or follow (master NOT required)
   const playDisabled = !(snapshot?.slave_connected && (mode === "standby" || mode === "follow"));
 
+  const needsLogin = authReady && auth.auth_mode === "token" && !auth.authenticated;
+
   return (
     <>
-      {!connected && (
+      {needsLogin && (
+        <div className="conn-overlay">
+          <form className="conn-card login-form" onSubmit={(e) => void handleLogin(e)}>
+            <div className="conn-card__title">需要管理员登录</div>
+            <div className="conn-card__hint">请输入管理员令牌以访问控制台</div>
+            <input
+              type="password"
+              className="login-input"
+              placeholder="REBOT_ADMIN_TOKEN"
+              value={loginToken}
+              onChange={(e) => setLoginToken(e.target.value)}
+              autoFocus
+              autoComplete="current-password"
+              aria-label="管理员令牌"
+            />
+            {loginError && (
+              <div className="login-error" role="alert">
+                {loginError}
+              </div>
+            )}
+            <button type="submit" className="login-btn" disabled={loginBusy}>
+              {loginBusy ? "登录中..." : "登录"}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {isAuthenticated && !connected && (
         <div className="conn-overlay">
           <div className="conn-card">
             <div className="conn-card__spinner" />
@@ -313,6 +407,7 @@ function AppInner() {
           connected={connected}
           snapshot={snapshot}
           onOpenDrawer={() => setDrawerOpen(true)}
+          onLogout={auth?.auth_mode === "token" && auth.authenticated ? () => void handleLogout() : undefined}
         />
       </div>
 

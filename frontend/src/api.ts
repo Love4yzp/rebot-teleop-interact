@@ -1,5 +1,6 @@
 import type {
   ActionMeta,
+  AuthStatus,
   ExternalModeActionResponse,
   ExternalModeStatus,
   PlayMode,
@@ -7,26 +8,43 @@ import type {
   StateSnapshot,
 } from "./types";
 
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn;
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     ...init,
   });
   if (!res.ok) {
-    let detail = "";
-    try {
-      const data = (await res.json()) as { detail?: string };
-      detail = data.detail || "";
-    } catch {
-      detail = await res.text().catch(() => "");
+    if (res.status === 401 && !path.startsWith("/api/auth/")) {
+      unauthorizedHandler?.();
     }
-    throw new Error(detail || `${res.status} ${res.statusText}`);
+    let msg = "";
+    try {
+      const data = (await res.json()) as { detail?: string; message?: string };
+      msg = data.message || data.detail || "";
+    } catch {
+      msg = await res.text().catch(() => "");
+    }
+    throw new Error(msg || `${res.status} ${res.statusText}`);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
 export const api = {
+  authStatus: () => req<AuthStatus>("/api/auth/status"),
+  login: (token: string) =>
+    req<AuthStatus>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   listActions: () => req<ActionMeta[]>("/api/actions"),
   startRecord: (name?: string) =>
     req<StateSnapshot>("/api/actions/record/start", {
@@ -89,6 +107,11 @@ export const api = {
     req<ActionMeta>(`/api/actions/${id}`, {
       method: "PATCH",
       body: JSON.stringify({ name }),
+    }),
+  setActionKey: (id: string, key: string | null) =>
+    req<ActionMeta>(`/api/actions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ key }),
     }),
   setDefaultMode: (id: string, mode: PlayMode) =>
     req<ActionMeta>(`/api/actions/${id}`, {

@@ -48,9 +48,17 @@ export interface StateSnapshot {
   last_error: string | null;
 }
 
+export type AuthMode = "open" | "token";
+
+export interface AuthStatus {
+  auth_mode: AuthMode;
+  authenticated: boolean;
+}
+
 export interface ActionMeta {
   id: string;
   name: string;
+  key?: string | null;
   created_at: string;
   updated_at: string;
   default_play_mode: PlayMode;

@@ -5,9 +5,10 @@ interface Props {
   connected: boolean;
   snapshot: StateSnapshot | null;
   onOpenDrawer: () => void;
+  onLogout?: () => void;
 }
 
-export function StatusFoot({ connected, snapshot, onOpenDrawer }: Props) {
+export function StatusFoot({ connected, snapshot, onOpenDrawer, onLogout }: Props) {
   const wsClass = connected ? "foot-bar__dot--ok" : "foot-bar__dot--warn";
   const slaveOn = snapshot?.slave_connected ?? false;
   const masterOn = snapshot?.master_connected ?? false;
@@ -54,6 +55,16 @@ export function StatusFoot({ connected, snapshot, onOpenDrawer }: Props) {
             <AlertIcon size={12} />
             <span>{snapshot.last_error}</span>
           </span>
+        )}
+        {onLogout && (
+          <button
+            type="button"
+            className="foot-bar__logout"
+            onClick={onLogout}
+            title="退出管理员登录"
+          >
+            退出
+          </button>
         )}
         <button
           type="button"

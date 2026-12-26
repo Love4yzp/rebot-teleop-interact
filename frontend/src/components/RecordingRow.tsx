@@ -71,15 +71,20 @@ export function RecordingRow({
   const confirm = useConfirm();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(action.name);
+  const [editingKey, setEditingKey] = useState(false);
+  const [keyDraft, setKeyDraft] = useState(action.key ?? "");
   const [menuOpen, setMenuOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const keyInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setEditing(false);
+    setEditingKey(false);
     setMenuOpen(false);
     setDraft(action.name);
-  }, [action.id, action.name]);
+    setKeyDraft(action.key ?? "");
+  }, [action.id, action.name, action.key]);
 
   useEffect(() => {
     if (editing) {
@@ -87,6 +92,13 @@ export function RecordingRow({
       inputRef.current?.select();
     }
   }, [editing]);
+
+  useEffect(() => {
+    if (editingKey) {
+      keyInputRef.current?.focus();
+      keyInputRef.current?.select();
+    }
+  }, [editingKey]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -122,6 +134,25 @@ export function RecordingRow({
       toast.push("err", `重命名失败：${e instanceof Error ? e.message : String(e)}`);
     }
     setEditing(false);
+  }
+
+  async function commitKey() {
+    const trimmed = keyDraft.trim();
+    const nextKey = trimmed === "" ? null : trimmed;
+    if (nextKey === (action.key ?? null)) {
+      setKeyDraft(action.key ?? "");
+      setEditingKey(false);
+      return;
+    }
+    try {
+      await api.setActionKey(action.id, nextKey);
+      toast.push("ok", nextKey ? `已设置触发 key「${nextKey}」` : "已清除触发 key");
+      onChange?.();
+    } catch (e) {
+      setKeyDraft(action.key ?? "");
+      toast.push("err", `设置 key 失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+    setEditingKey(false);
   }
 
   async function handlePlay(mode: PlayMode) {
@@ -196,7 +227,35 @@ export function RecordingRow({
             <span className="rec-row__name" title={action.name}>
               {action.name}
             </span>
+            {action.key && (
+              <span className="key-badge mono" title={`触发 key: ${action.key}`}>
+                {action.key}
+              </span>
+            )}
             {isAutoPlay && <span className="auto-badge">开机自播</span>}
+          </div>
+        )}
+        {editingKey && (
+          <div className="rec-row__key-edit">
+            <input
+              ref={keyInputRef}
+              className="rec-row__name-input mono"
+              placeholder="如 dance（留空清除）"
+              value={keyDraft}
+              onChange={(e) => setKeyDraft(e.target.value)}
+              onBlur={() => void commitKey()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitKey();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setKeyDraft(action.key ?? "");
+                  setEditingKey(false);
+                }
+              }}
+              aria-label="触发 Key"
+            />
           </div>
         )}
         <div className="rec-row__meta">
@@ -252,6 +311,18 @@ export function RecordingRow({
                 }}
               >
                 重命名动作
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="row-menu__item"
+                disabled={editDisabled}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setEditingKey(true);
+                }}
+              >
+                设置触发 Key
               </button>
               {onToggleAutoPlay && (
                 <button
