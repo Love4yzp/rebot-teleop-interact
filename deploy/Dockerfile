@@ -26,6 +26,7 @@ WORKDIR /app
 # be present at build time.
 COPY pyproject.toml uv.lock* README.md ./
 COPY backend/ ./backend/
+COPY scripts/ ./scripts/
 RUN uv sync --frozen --no-dev || uv sync --no-dev
 
 # Copy built frontend

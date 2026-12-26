@@ -22,7 +22,7 @@ Seeed B601-DM 7 轴机械臂的**纯关节空间**遥操、动作录放、展台
 ### 1. 确认宿主机串口 major 号
 
 ```bash
-ls -l /dev/ttyUSB* /dev/ttyACM* 2>/dev/null
+ls -lL /dev/ttyUSB* /dev/ttyACM* /dev/ttyCH343* /dev/serial/by-id/* 2>/dev/null
 ```
 
 常见设备号为 `188`（CH340 主臂）、`166`（HDSC CDC 从臂）、`170`（CH343）。如果目标主机内核分配了其他 major 号，同步修改 `deploy/docker-compose.yml` 中的 `device_cgroup_rules`。
@@ -94,6 +94,7 @@ FastAPI (backend/app.py)
 | `REBOT_RETURN_TIME` | `2.0` | 从遥操发起的单次播放结束后滑回主臂的时长（秒） |
 | `REBOT_SAFETY_DEFAULT` | `1` | 启动时默认开启安全限幅与突跳保护 |
 | `REBOT_AUTO_PLAY_ACTION` | 空 | 可选，冷启动首次上线自动循环播放的动作 ID 或名称 |
+| `REBOT_DISABLE_AUTO_PLAY` | `0` | 设为 `1` 时硬关闭自动播放，优先级高于 `REBOT_AUTO_PLAY_ACTION` 与 `recordings/settings.json`（展厅覆盖默认开启） |
 | `REBOT_AUTO_PLAY_DELAY` | `3.0` | 自动巡展启动前倒计时（秒） |
 | `REBOT_MODE_LOCK_PATH` | 空 | 可选，与外部程序共享的 `flock` 文件路径 |
 | `REBOT_EXTERNAL_MODES_FILE` | `<recordings>/external_modes.json` | 可选，声明式外挂模式配置文件路径（文件不存在时自动忽略） |
@@ -127,21 +128,21 @@ MASTER_PORT=/dev/serial/by-id/<rebot-leader>
 ```
 
 ```bash
-docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml up -d
+docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml up -d --build
 ```
 
-打开网页用管理员令牌登录后，完成 `dance`、`lift` 的录制，并在动作卡片「更多 → 设置触发 Key」中分别绑定 `dance`、`lift`。随后运行只读校验脚本（检查 key、完整有限值、关节限位与速度限值；首末帧距零距离仅作 `INFO:` 信息输出，触发时会自动回零）：
+打开网页用管理员令牌登录后，完成 `dance`、`lift` 的录制，并在动作卡片「更多 → 设置触发 Key」中分别绑定 `dance`、`lift`。随后在容器内运行只读校验脚本（检查 key、可加载性、首帧时间、完整有限值、关节限位、单步跳变与速度限值；首末帧距零距离仅作 `INFO:` 信息输出，触发时会自动回零）：
 
 ```bash
-uv run python scripts/check_showcase_actions.py --dir ./recordings
+docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml exec rebot-teleop-interact uv run --no-sync --no-dev python scripts/check_showcase_actions.py --dir /app/recordings
 ```
 
 ### 第二步：切回展厅运行模式
 
-校验通过后，从 `.env` 删除或注释 `MASTER_PORT`（恢复默认 `MASTER_PORT=none`，零次主臂探测），重启服务即可进入展厅模式：
+校验通过后，先在网页**退出遥操**并执行**回零失能**，再从 `.env` 删除或注释 `MASTER_PORT`（恢复默认 `MASTER_PORT=none`，零次主臂探测），重启服务即可进入展厅模式：
 
 ```bash
-docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml up -d
+docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml up -d --build
 ```
 
 ## 数据与存储

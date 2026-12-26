@@ -176,7 +176,7 @@ export function StatusBanner({
     if (snapshot.mode === "transition") {
       if (snapshot.transition_kind === "to_follow") detail = "平滑对齐主臂...";
       else if (snapshot.transition_kind === "to_record") detail = "平滑对齐主臂准备录制...";
-      else if (snapshot.transition_kind === "to_home") detail = "慢速回零并失能...";
+      else if (snapshot.transition_kind === "to_home") detail = "慢速回零...";
       else detail = `平滑起步：${name}${qTag}`;
     } else if (action || snapshot.playback_duration_s != null) {
       const isLoop = snapshot.active_play_mode === "loop";

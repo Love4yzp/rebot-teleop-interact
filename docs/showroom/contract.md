@@ -110,7 +110,7 @@
 - 指定了 `SLAVE_PORT` / `MASTER_PORT` 而设备不存在：视为离线，**不扫描其它串口**，每个监督周期重查该路径。
 - `MASTER_PORT=none`（不分大小写）：不探测、不打开任何主臂串口。
 - 未指定：保持现有自动检测。
-- 展厅用 `/dev/serial/by-id/…` 固定从臂端口，并关闭开机自动循环播放，否则触发永远是 `ARM_BUSY`。
+- 展厅用 `/dev/serial/by-id/…` 固定从臂端口，并设 `REBOT_DISABLE_AUTO_PLAY=1` 硬关闭开机自动播放（优先于 `REBOT_AUTO_PLAY_ACTION` 与 `recordings/settings.json`），否则触发永远是 `ARM_BUSY`。
 
 ## 8. director
 

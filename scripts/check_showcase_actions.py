@@ -1,12 +1,17 @@
-"""Read-only validator for showroom actions (acceptance A53, contract v1.1).
+"""Read-only validator for showroom actions (acceptance A53, contract v1.5).
 
 Checks:
-1. Required action keys exist (default: ``dance,lift``) and no duplicate keys exist.
-2. Each checked action has non-empty frames with finite, strictly increasing timestamps.
-3. All 6 arm joints (joint1..joint6) are present, finite, and within joint rad limits
-   (and ``gripper`` when present).
-4. Adjacent frame joint speeds are within ``--max-vel`` rad/s (default 4.0 / REBOT_MAX_JOINT_VEL).
-5. First and last frame distances from zero are printed as informational output only
+1. Required action keys exist (default: ``dance,lift``), match ``ACTION_KEY_RE``,
+   and have no duplicate keys across the library.
+2. Each JSON file loads cleanly via ``ActionLibrary._read`` and validates as ``ActionMeta``.
+3. Each checked action has non-empty frames with first frame ``0.0 <= t <= 0.05``
+   and finite, strictly increasing timestamps.
+4. All 6 arm joints (joint1..joint6) are present, finite real numbers (no bool/NaN/inf),
+   and within joint rad limits (and ``gripper`` when present).
+5. Adjacent frame arm joint step ``|Δ| <= --max-step`` (default 1.5 / REBOT_SPIKE_THRESHOLD).
+6. Adjacent frame joint speeds are within ``--max-vel`` rad/s for arm joints
+   (default 4.0 / REBOT_MAX_JOINT_VEL) and ``6 * --max-vel`` for gripper.
+7. First and last frame distances from zero are printed as informational output only
    (never cause failure — auto-homing is handled by ``/api/trigger``).
 
 Exit code: 0 when all checks pass, 1 when any check fails. Never modifies files.
@@ -18,6 +23,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Iterable
 
@@ -25,10 +31,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.pipermate import JOINT_RAD_LIMITS  # noqa: E402
+from backend.models import ACTION_KEY_RE, ActionMeta  # noqa: E402
+from backend.pipermate import JOINT_RAD_LIMITS, is_finite_real  # noqa: E402
+from backend.storage import ActionLibrary  # noqa: E402
 
 ARM_JOINTS = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 DEFAULT_MAX_VEL_RAD_S = 4.0
+DEFAULT_MAX_STEP_RAD = 1.5
+FIRST_FRAME_MAX_T_S = 0.05
 
 
 def _resolve_actions_dir(path: Path) -> Path:
@@ -43,19 +53,23 @@ def _load_actions(actions_dir: Path) -> tuple[list[dict], list[str]]:
     loaded: list[dict] = []
     if not actions_dir.is_dir():
         return loaded, [f"动作目录不存在: {actions_dir}"]
-    for fp in sorted(actions_dir.glob("*.json")):
-        if fp.name.endswith(".json.tmp"):
-            continue
-        try:
-            with open(fp, encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                errors.append(f"{fp.name}: JSON 顶层必须是对象")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        reader = ActionLibrary(Path(tmp_dir))
+        for fp in sorted(actions_dir.glob("*.json")):
+            if fp.name.endswith(".json.tmp"):
                 continue
-            data["_file"] = fp.name
-            loaded.append(data)
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"{fp.name}: 读取失败: {e}")
+            try:
+                with open(fp, encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    errors.append(f"{fp.name}: JSON 顶层必须是对象")
+                    continue
+                action_obj = reader._read(fp)
+                ActionMeta(**action_obj.meta_dict())
+                data["_file"] = fp.name
+                loaded.append(data)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{fp.name}: 加载或元数据校验失败: {e}")
     return loaded, errors
 
 
@@ -74,6 +88,7 @@ def check_actions(
     recordings_path: Path,
     required_keys: Iterable[str] = ("dance", "lift"),
     max_vel_rad_s: float = DEFAULT_MAX_VEL_RAD_S,
+    max_step_rad: float = DEFAULT_MAX_STEP_RAD,
 ) -> tuple[bool, list[str], list[str]]:
     actions_dir = _resolve_actions_dir(recordings_path)
     actions, errors = _load_actions(actions_dir)
@@ -83,9 +98,12 @@ def check_actions(
 
     by_key: dict[str, list[dict]] = {}
     for act in actions:
-        key = act.get("key")
-        if isinstance(key, str) and key:
-            by_key.setdefault(key, []).append(act)
+        raw_key = act.get("key")
+        if raw_key is not None:
+            if not isinstance(raw_key, str) or not ACTION_KEY_RE.fullmatch(raw_key):
+                errors.append(f"{act['_file']}: key 格式非法 ({raw_key!r})")
+                continue
+            by_key.setdefault(raw_key, []).append(act)
 
     # Duplicate keys across the whole library
     for key, items in sorted(by_key.items()):
@@ -95,8 +113,12 @@ def check_actions(
 
     req_list = [k.strip() for k in required_keys if k.strip()]
     for key in req_list:
+        if not ACTION_KEY_RE.fullmatch(key):
+            continue
         if key not in by_key:
             errors.append(f"缺少必需 key '{key}'")
+
+    max_grip_vel_rad_s = max_vel_rad_s * 6.0
 
     # Validate every required action (and any other keyed action present)
     checked_keys = list(dict.fromkeys([*req_list, *sorted(by_key.keys())]))
@@ -119,22 +141,20 @@ def check_actions(
                 errors.append(f"{label} 帧 {idx}: 不是对象")
                 break
             t_raw = frame.get("t")
-            if not isinstance(t_raw, (int, float)) or isinstance(t_raw, bool) or not math.isfinite(t_raw):
+            if not is_finite_real(t_raw):
                 errors.append(f"{label} 帧 {idx}: 时间戳 t 非法 ({t_raw!r})")
                 break
             t = float(t_raw)
+            if idx == 0 and not (0.0 <= t <= FIRST_FRAME_MAX_T_S):
+                errors.append(
+                    f"{label} 首帧: 时间戳 t={t:.4f}s 不在 [0.0, {FIRST_FRAME_MAX_T_S}] 范围内"
+                )
             js = frame.get("joint_states")
             if not isinstance(js, dict):
                 errors.append(f"{label} 帧 {idx}: 缺少 joint_states")
                 break
 
-            bad_joints = [
-                j
-                for j in ARM_JOINTS
-                if not isinstance(js.get(j), (int, float))
-                or isinstance(js.get(j), bool)
-                or not math.isfinite(js[j])
-            ]
+            bad_joints = [j for j in ARM_JOINTS if not is_finite_real(js.get(j))]
             if bad_joints:
                 errors.append(f"{label} 帧 {idx}: 臂关节缺失或非有限值 ({', '.join(bad_joints)})")
                 break
@@ -147,7 +167,7 @@ def check_actions(
                     out_of_limit.append(f"{j}={val:.4f} not in [{lo:.3f}, {hi:.3f}]")
             if "gripper" in js:
                 g = js["gripper"]
-                if not isinstance(g, (int, float)) or isinstance(g, bool) or not math.isfinite(g):
+                if not is_finite_real(g):
                     errors.append(f"{label} 帧 {idx}: gripper 非有限值 ({g!r})")
                     break
                 glo, ghi = JOINT_RAD_LIMITS["gripper"]
@@ -164,10 +184,21 @@ def check_actions(
                     errors.append(f"{label} 帧 {idx}: 时间戳未严格递增 ({prev_t} -> {t})")
                     break
                 for j in ARM_JOINTS:
-                    vel = abs(float(js[j]) - float(prev_js[j])) / dt
+                    delta = abs(float(js[j]) - float(prev_js[j]))
+                    if delta > max_step_rad:
+                        errors.append(
+                            f"{label} 帧 {idx}: {j} 单步跳变超限 ({delta:.3f} > {max_step_rad:.3f} rad)"
+                        )
+                    vel = delta / dt
                     if vel > max_vel_rad_s:
                         errors.append(
                             f"{label} 帧 {idx}: {j} 速度超限 ({vel:.3f} > {max_vel_rad_s:.3f} rad/s)"
+                        )
+                if "gripper" in js and "gripper" in prev_js:
+                    g_vel = abs(float(js["gripper"]) - float(prev_js["gripper"])) / dt
+                    if g_vel > max_grip_vel_rad_s:
+                        errors.append(
+                            f"{label} 帧 {idx}: gripper 速度超限 ({g_vel:.3f} > {max_grip_vel_rad_s:.3f} rad/s)"
                         )
             else:
                 first_valid_js = js
@@ -175,7 +206,7 @@ def check_actions(
             prev_t = t
             prev_js = js
 
-        # Informational distance-from-zero report (never fails under contract v1.1)
+        # Informational distance-from-zero report (never fails under contract v1.1+)
         if first_valid_js is not None and prev_js is not None:
             d_first, j_first = _max_zero_dist(first_valid_js)
             d_last, j_last = _max_zero_dist(prev_js)
@@ -187,17 +218,22 @@ def check_actions(
     return len(errors) == 0, errors, infos
 
 
+def _env_float_or(key: str, default: float) -> float:
+    raw = os.environ.get(key)
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 def main(argv: list[str] | None = None) -> int:
-    default_max_vel = DEFAULT_MAX_VEL_RAD_S
-    env_max_vel = os.environ.get("REBOT_MAX_JOINT_VEL")
-    if env_max_vel:
-        try:
-            default_max_vel = float(env_max_vel)
-        except ValueError:
-            pass
+    default_max_vel = _env_float_or("REBOT_MAX_JOINT_VEL", DEFAULT_MAX_VEL_RAD_S)
+    default_max_step = _env_float_or("REBOT_SPIKE_THRESHOLD", DEFAULT_MAX_STEP_RAD)
 
     parser = argparse.ArgumentParser(
-        description="只读校验展厅动作文件（key、完整性/有限值、关节限位、速度限值；始末距零仅作信息输出）"
+        description="只读校验展厅动作文件（key、可加载性、首帧时间、限位、单步跳变与速度；始末距零仅作信息输出）"
     )
     parser.add_argument(
         "--dir",
@@ -214,7 +250,13 @@ def main(argv: list[str] | None = None) -> int:
         "--max-vel",
         type=float,
         default=default_max_vel,
-        help=f"相邻帧最大关节速度 rad/s（默认: {default_max_vel}）",
+        help=f"相邻帧最大臂关节速度 rad/s，夹爪为 6x（默认: {default_max_vel}）",
+    )
+    parser.add_argument(
+        "--max-step",
+        type=float,
+        default=default_max_step,
+        help=f"相邻帧最大臂关节步长 rad（默认: {default_max_step}）",
     )
     args = parser.parse_args(argv)
 
@@ -222,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         recordings_path=args.dir,
         required_keys=args.required_keys.split(","),
         max_vel_rad_s=args.max_vel,
+        max_step_rad=args.max_step,
     )
     for info in infos:
         print(f"INFO: {info}")

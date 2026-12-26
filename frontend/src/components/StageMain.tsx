@@ -158,7 +158,7 @@ export function StageMain({
         : kind === "to_record"
           ? "对齐主臂准备录制"
           : kind === "to_home"
-            ? "慢速回零并失能"
+            ? "慢速回零"
             : "平滑起步";
     const sub =
       kind === "to_action"

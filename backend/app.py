@@ -139,7 +139,7 @@ def build_app(cfg: Config | None = None) -> FastAPI:
             }
         finally:
             controller.request_shutdown()
-            thread.join(timeout=5.0)
+            thread.join(timeout=25.0)
 
     app = FastAPI(title="rebot-teleop-interact", version="0.5.0", lifespan=lifespan)
 
@@ -322,7 +322,7 @@ def build_app(cfg: Config | None = None) -> FastAPI:
     @app.post("/api/arm/home-disable", response_model=StateSnapshot)
     async def home_disable():
         try:
-            controller.home_and_disable()
+            await run_in_threadpool(controller.home_and_disable)
         except ControllerError as e:
             raise HTTPException(status_code=409, detail=str(e))
         return StateSnapshot(**controller.snapshot())

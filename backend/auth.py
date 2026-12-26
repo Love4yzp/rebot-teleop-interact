@@ -350,6 +350,14 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # Allow genuine CORS preflight OPTIONS strictly for explicitly allowlisted origins
+        if scope_type == "http" and str(scope.get("method", "")).upper() == "OPTIONS":
+            origin = _normalize_origin(_get_header(scope, b"origin") or "")
+            acrm = (_get_header(scope, b"access-control-request-method") or "").strip()
+            if origin is not None and acrm and origin in self.auth_cfg.allowed_origins:
+                await self.app(scope, receive, send)
+                return
+
         route_class = classify_request(scope)
         if route_class in ("public_static", "public_api"):
             await self.app(scope, receive, send)
