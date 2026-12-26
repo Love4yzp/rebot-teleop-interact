@@ -1,15 +1,20 @@
 """Pydantic request/response models and the internal Action dataclass."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+
+ACTION_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
 PlayMode = Literal["loop", "once"]
 TransitionKind = Literal["to_action", "to_follow", "to_record", "to_home"]
 RecoverPhase = Literal["homing", "handshake"]
+RunStatus = Literal["running", "completed", "stopped", "failed"]
+AuthMode = Literal["open", "token"]
 ControllerMode = Literal[
     "offline",
     "standby",
@@ -36,11 +41,13 @@ class Action:
     default_play_mode: PlayMode
     duration_s: float
     frames: list[dict] = field(default_factory=list)
+    key: Optional[str] = None
 
     def meta_dict(self) -> dict:
         return {
             "id": self.id,
             "name": self.name,
+            "key": self.key,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "default_play_mode": self.default_play_mode,
@@ -76,6 +83,41 @@ class SafetyRequest(BaseModel):
 class ActionPatch(BaseModel):
     name: Optional[str] = None
     default_play_mode: Optional[PlayMode] = None
+    key: Optional[str] = None
+
+
+class TriggerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str = Field(..., min_length=1)
+    request_id: str = Field(..., min_length=1, max_length=64)
+
+
+class AuthLoginRequest(BaseModel):
+    token: str = Field(..., min_length=1)
+
+
+class AuthStatusResponse(BaseModel):
+    auth_mode: AuthMode
+    authenticated: bool
+
+
+class TriggerResponse(BaseModel):
+    run_id: str
+    status: RunStatus
+    expected_duration_s: float
+    deduplicated: bool
+
+
+class RunStatusResponse(BaseModel):
+    run_id: str
+    action: str
+    request_id: str
+    status: RunStatus
+    reason: Optional[str] = None
+    started_at: str
+    ended_at: Optional[str] = None
+    expected_duration_s: float
 
 
 class SettingsPatch(BaseModel):
@@ -151,6 +193,7 @@ class StateSnapshot(BaseModel):
 class ActionMeta(BaseModel):
     id: str
     name: str
+    key: Optional[str] = None
     created_at: str
     updated_at: str
     default_play_mode: PlayMode

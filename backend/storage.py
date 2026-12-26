@@ -16,9 +16,33 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .models import Action, PlayMode, SettingsState
+from .models import ACTION_KEY_RE, Action, PlayMode, SettingsState
 
 log = logging.getLogger(__name__)
+
+_UNSET = object()
+
+
+class ActionKeyError(Exception):
+    """Raised when an action key has an invalid format or conflicts with another action."""
+
+    def __init__(self, status_code: int, code: str, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+def validate_action_key(key: str | None) -> str | None:
+    if key is None:
+        return None
+    if not isinstance(key, str) or not ACTION_KEY_RE.fullmatch(key):
+        raise ActionKeyError(
+            422,
+            "INVALID_KEY",
+            "动作 key 格式必须匹配 ^[a-z][a-z0-9_-]{0,31}$",
+        )
+    return key
 
 
 def _now_iso() -> str:
@@ -50,6 +74,8 @@ class ActionLibrary:
     def _read(self, path: Path) -> Action:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
+        raw_key = data.get("key")
+        key = raw_key if isinstance(raw_key, str) and raw_key else None
         return Action(
             id=data["id"],
             name=data.get("name", data["id"]),
@@ -58,6 +84,7 @@ class ActionLibrary:
             default_play_mode=data.get("default_play_mode", "once"),
             duration_s=float(data.get("duration_s", 0.0)),
             frames=data.get("frames", []),
+            key=key,
         )
 
     # ------------------------------------------------------------------
@@ -92,6 +119,16 @@ class ActionLibrary:
                     return action
             return None
 
+    def find_by_key(self, key: str) -> Action | None:
+        """Look up an action strictly by its unique key (never name or uuid)."""
+        if not key:
+            return None
+        with self._lock:
+            for action in self.list():
+                if action.key == key:
+                    return action
+            return None
+
     def create(
         self,
         frames: list[dict],
@@ -123,9 +160,21 @@ class ActionLibrary:
         action_id: str,
         name: str | None = None,
         default_play_mode: PlayMode | None = None,
+        key: str | None | object = _UNSET,
     ) -> Action:
         with self._lock:
             action = self._read(self._path(action_id))
+            if key is not _UNSET:
+                validated = validate_action_key(key)  # type: ignore[arg-type]
+                if validated is not None:
+                    for other in self.list():
+                        if other.id != action_id and other.key == validated:
+                            raise ActionKeyError(
+                                409,
+                                "KEY_CONFLICT",
+                                f"动作 key '{validated}' 已被「{other.name}」使用",
+                            )
+                action.key = validated
             if name is not None:
                 action.name = name
             if default_play_mode is not None:

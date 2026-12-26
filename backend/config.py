@@ -81,12 +81,24 @@ class Config:
     gripper_force: int = 350
     external_modes_file: Path | None = None
 
+    # --- showroom auth & trigger ---
+    trigger_token: str | None = None
+    admin_token: str | None = None
+    require_auth: bool = False
+    allowed_origins: tuple[str, ...] = ()
+    auth_cookie_ttl_s: int = 7 * 86400
+    idempotency_max_entries: int = 512
+
     @classmethod
     def from_env(cls) -> "Config":
         repo_root = Path(__file__).resolve().parent.parent
         recordings = Path(os.environ.get("REBOT_RECORDINGS_DIR", repo_root / "recordings"))
         ext_modes_raw = os.environ.get("REBOT_EXTERNAL_MODES_FILE")
         external_modes_file = Path(ext_modes_raw) if ext_modes_raw else (recordings / "external_modes.json")
+        trigger_token = (os.environ.get("REBOT_TRIGGER_TOKEN") or "").strip() or None
+        admin_token = (os.environ.get("REBOT_ADMIN_TOKEN") or "").strip() or None
+        origins_raw = os.environ.get("REBOT_ALLOWED_ORIGINS") or ""
+        allowed_origins = tuple(o.strip() for o in origins_raw.split(",") if o.strip())
         return cls(
             master_port=os.environ.get("MASTER_PORT") or None,
             slave_port=os.environ.get("SLAVE_PORT") or None,
@@ -120,4 +132,10 @@ class Config:
             master_baudrate=_env_int("MASTER_BAUDRATE", 0) or None,
             gripper_force=max(50, min(5000, _env_int("REBOT_GRIPPER_FORCE", 350))),
             external_modes_file=external_modes_file,
+            trigger_token=trigger_token,
+            admin_token=admin_token,
+            require_auth=_env_bool("REBOT_REQUIRE_AUTH", False),
+            allowed_origins=allowed_origins,
+            auth_cookie_ttl_s=max(60, _env_int("REBOT_AUTH_COOKIE_TTL_S", 7 * 86400)),
+            idempotency_max_entries=max(256, _env_int("REBOT_IDEMPOTENCY_MAX_ENTRIES", 512)),
         )
