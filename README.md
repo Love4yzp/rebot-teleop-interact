@@ -99,6 +99,27 @@ FastAPI (backend/app.py)
 | `REBOT_EXTERNAL_MODES_FILE` | `<recordings>/external_modes.json` | 可选，声明式外挂模式配置文件路径（文件不存在时自动忽略） |
 | `REBOT_RECORDINGS_DIR` | `./recordings` | 动作库与设置文件存储目录 |
 | `REBOT_MOCK` | `0` | 设为 `1` 启动纯内存模拟硬件，用于 macOS 与前端联调 |
+| `REBOT_TRIGGER_TOKEN` | 空 | 可选，仅允许调用 4 条触发路由（`POST /api/trigger`、`GET /api/runs/{run_id}`、`POST /api/actions/stop`、`GET /api/state`） |
+| `REBOT_ADMIN_TOKEN` | 空 | 可选，管理端全部路由与 `/ws` 鉴权令牌（不得与 trigger token 相等） |
+| `REBOT_REQUIRE_AUTH` | `0` | 设为 `1` 时缺失 `REBOT_ADMIN_TOKEN` 将拒绝启动（展厅部署必设） |
+| `REBOT_ALLOWED_ORIGINS` | 空 | 可选，逗号分隔，Cookie 鉴权额外允许的 Origin 列表 |
+
+## 展厅无头控制面与鉴权
+
+展厅部署建议使用 `deploy/docker-compose.showroom.yml` 覆盖文件（`nice -10` + `SYS_NICE`、固定 `SLAVE_PORT`、`MASTER_PORT=none`、强制鉴权、关闭开机自播），契约与验收见 [docs/showroom/contract.md](docs/showroom/contract.md) 与 [docs/showroom/acceptance.md](docs/showroom/acceptance.md)：
+
+```bash
+SLAVE_PORT=/dev/serial/by-id/<b601-dm> \
+REBOT_ADMIN_TOKEN=<admin-token> \
+REBOT_TRIGGER_TOKEN=<trigger-token> \
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml up -d
+```
+
+部署前用只读脚本校验展厅动作（`dance` / `lift` 的 key、有限值、始末回零容差与速度限值）：
+
+```bash
+uv run python scripts/check_showcase_actions.py --dir ./recordings
+```
 
 ## 数据与存储
 

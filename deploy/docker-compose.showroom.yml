@@ -1,0 +1,41 @@
+# Showroom override for deploy/docker-compose.yml
+#
+# Usage:
+#   SLAVE_PORT=/dev/serial/by-id/<your-b601-dm> \
+#   REBOT_ADMIN_TOKEN=<admin-token> \
+#   REBOT_TRIGGER_TOKEN=<trigger-token> \
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml up -d
+#
+# Enforces:
+#   - nice -10 scheduling priority (requires SYS_NICE capability)
+#   - pinned slave serial port (no fallback serial scanning)
+#   - leader arm disabled by default (MASTER_PORT=none)
+#   - mandatory bearer/cookie authentication (REBOT_REQUIRE_AUTH=1)
+#   - boot auto-play disabled so headless triggers never hit permanent ARM_BUSY
+
+services:
+  rebot-teleop-interact:
+    cap_add:
+      - SYS_NICE
+    command:
+      - nice
+      - -n
+      - "-10"
+      - uv
+      - run
+      - --no-sync
+      - --no-dev
+      - uvicorn
+      - backend.app:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    environment:
+      SLAVE_PORT: "${SLAVE_PORT:?SLAVE_PORT must be pinned to /dev/serial/by-id/...}"
+      MASTER_PORT: "${MASTER_PORT:-none}"
+      REBOT_REQUIRE_AUTH: "1"
+      REBOT_ADMIN_TOKEN: "${REBOT_ADMIN_TOKEN:?REBOT_ADMIN_TOKEN is required}"
+      REBOT_TRIGGER_TOKEN: "${REBOT_TRIGGER_TOKEN:?REBOT_TRIGGER_TOKEN is required}"
+      REBOT_ALLOWED_ORIGINS: "${REBOT_ALLOWED_ORIGINS:-}"
+      REBOT_AUTO_PLAY_ACTION: ""

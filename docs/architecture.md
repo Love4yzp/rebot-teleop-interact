@@ -54,3 +54,9 @@ Every exclusive external mode (`requires_release: true`, the default) follows th
 3. **Startup Reconciliation & Manual Claim Guard**:
    - On server startup (before the hardware supervisor probes USB), `reconcile_on_startup()` checks live exclusive modes and the persisted active marker (`.active_external_mode.json`); if an exclusive external mode is running or unconfirmed after restart, the controller boots directly into `released` so it never races an external workload for `/dev/ttyACM*`.
    - `POST /api/hardware/claim` atomically refuses reclaim (`409`) while an active exclusive mode is running or unconfirmed, unless explicitly overridden with `{"force": true}` after on-site verification.
+
+## Showroom Headless Control Plane & Auth
+
+For unattended voice/button triggering, `backend/auth.py` wraps the FastAPI app as the outermost ASGI middleware (default-deny on `/api/*`, `/ws`, `/docs`, `/redoc`, `/openapi.json`; `REBOT_TRIGGER_TOKEN` restricted to the 4 exact trigger routes; HMAC-derived `HttpOnly; SameSite=Strict` cookies with Origin checks for browser admin sessions; `auth_mode=open` when both tokens are unset).
+
+`Controller.trigger_action()` resolves actions strictly by unique `Action.key`, checks the bounded in-memory idempotency table (`request_id`) before arm state, and executes a lock-ordered two-phase reservation (reserve under `controller.lock` → enable torque outside `controller.lock` → re-verify reservation and commit under `controller.lock`). Run states (`running`, `completed`, `stopped`, `failed`) mark `completed` only after the final frame is actually sent without error. Explicit `SLAVE_PORT`/`MASTER_PORT` values never fall back to serial scanning, and `MASTER_PORT=none` disables leader probing completely. See [showroom/contract.md](showroom/contract.md) and [showroom/acceptance.md](showroom/acceptance.md).
