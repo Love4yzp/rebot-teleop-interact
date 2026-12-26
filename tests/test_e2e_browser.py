@@ -77,8 +77,8 @@ def _seed_action(recordings_dir: Path, name: str, duration_s: float = 0.6) -> st
     return action.id
 
 
-def _make_e2e_cfg(tmp_path: Path, external_modes_file: Path | None = None) -> Config:
-    return Config(
+def _make_e2e_cfg(tmp_path: Path, external_modes_file: Path | None = None, **overrides) -> Config:
+    base = dict(
         master_port=None,
         slave_port=None,
         baudrate=921600,
@@ -110,6 +110,8 @@ def _make_e2e_cfg(tmp_path: Path, external_modes_file: Path | None = None) -> Co
         ws_push_hz=15,
         external_modes_file=external_modes_file,
     )
+    base.update(overrides)
+    return Config(**base)
 
 
 @contextmanager
@@ -426,6 +428,43 @@ def test_e2e_queue_chips_stepper_and_post_record_review(browser, tmp_path: Path)
             review.wait_for(timeout=5000)
             review.get_by_role("button", name="丢弃重录").click()
             review.wait_for(state="detached", timeout=5000)
+            assert page_errors == []
+        finally:
+            ctx.close()
+
+
+def test_e2e_a52_token_mode_login_snapshot_and_playback(browser, tmp_path: Path) -> None:
+    """A52: In token mode, login via UI cookie flow, receive WS snapshot, and play action."""
+    admin_tok = "e2e-admin-secret-123"
+    trigger_tok = "e2e-trigger-secret-456"
+    cfg = _make_e2e_cfg(
+        tmp_path,
+        admin_token=admin_tok,
+        trigger_token=trigger_tok,
+        require_auth=True,
+    )
+    _seed_action(cfg.recordings_dir, "展厅跳舞", duration_s=0.45)
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            page.get_by_text("需要管理员登录", exact=True).wait_for(timeout=5000)
+
+            # Wrong token rejected inline
+            page.get_by_label("管理员令牌").fill("wrong-token")
+            page.get_by_role("button", name="登录", exact=True).click()
+            page.get_by_role("alert").wait_for(timeout=5000)
+
+            # Valid admin token logs in, receives WS snapshot, and plays action
+            page.get_by_label("管理员令牌").fill(admin_tok)
+            page.get_by_role("button", name="登录", exact=True).click()
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+            page.get_by_text("展厅跳舞", exact=True).wait_for(timeout=5000)
+
+            row = page.locator(".rec-row", has_text="展厅跳舞")
+            row.get_by_role("button", name="执行", exact=True).click()
+            page.locator(".mode-indicator__title", has_text="执行中").wait_for(timeout=5000)
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=6000)
             assert page_errors == []
         finally:
             ctx.close()
