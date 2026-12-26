@@ -1,4 +1,4 @@
-# 通用展厅契约（v1.2）
+# 通用展厅契约（v1.3）
 
 适用两仓：`Love4yzp/rebot-teleop-interact`（下称 arm）与 `openvoicestream` 的 `agent/ovs_agent/apps/showroom_director/`（下称 director）。
 两仓只通过本文的 HTTP 接口耦合，不互相 import。改接口先改本文。
@@ -127,6 +127,8 @@
 
 拿不准时不触发。
 
+**仅动作模式**（`dialogue_enabled: false`，默认，首场采用）：不连接任何 LLM，也不因缺少 LLM 报错或延迟启动。第 2、4 类不进对话，改说一句固定提示（如「我可以跳舞，也可以举起来，直接跟我说就行。」）；每次唤醒最多提示一次，之后未命中的话保持安静。设为 `true` 才走 `run_default_dialogue_turn`。
+
 ### 8.2 触发与播报
 
 - 每次意图一个新 uuid `request_id`。仅连接错误或超时可用**同一 id** 重试一次；仍不确定则查 `/api/state` 前不得宣称已开始。绝不换 id 自动重试。
@@ -144,6 +146,7 @@
 ```yaml
 metadata:
   showroom:
+    dialogue_enabled: false
     arm:
       base_url: "${REBOT_BASE_URL:-http://127.0.0.1:5000}"
       token_env: REBOT_TRIGGER_TOKEN     # 只写变量名，不写 token
