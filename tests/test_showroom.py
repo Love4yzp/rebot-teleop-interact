@@ -383,6 +383,27 @@ def test_a03_token_combinations_and_validation(tmp_path: Path, caplog):
     with pytest.raises(ValueError, match="REBOT_REQUIRE_AUTH"):
         build_app(_make_cfg(tmp_path, admin_token="   ", trigger_token=None, require_auth=True))
 
+    # 7. Non-ASCII configured tokens rejected clearly at startup
+    with pytest.raises(ValueError, match="ASCII"):
+        build_app(_make_cfg(tmp_path, admin_token="管理令牌", trigger_token=None))
+    with pytest.raises(ValueError, match="ASCII"):
+        build_app(_make_cfg(tmp_path, admin_token=None, trigger_token="触发令牌"))
+
+    # 8. Non-ASCII login token and non-ASCII Bearer header return 401 (never 500)
+    with TestClient(ad_app) as c:
+        r_login = c.post("/api/auth/login", json={"token": "错误口令"})
+        assert r_login.status_code == 401 and r_login.json()["code"] == "UNAUTHORIZED"
+
+    st_hdr, body_hdr = asyncio.run(
+        _raw_asgi_http(
+            ad_app,
+            "GET",
+            "/api/state",
+            headers={"Authorization": "Bearer \xe9\xe9"},
+        )
+    )
+    assert st_hdr == 401 and body_hdr["code"] == "UNAUTHORIZED"
+
 
 def test_a04_cookie_hmac_tamper_expire_rotate_logout(tmp_path: Path):
     """A04: Cookie excludes raw token; tampering, expiry, token rotation, and logout invalidate it."""
@@ -411,6 +432,16 @@ def test_a04_cookie_hmac_tamper_expire_rotate_logout(tmp_path: Path):
             assert c2.get("/api/actions", cookies={auth_mod.COOKIE_NAME: f"{exp}.{bad_sig}"}).status_code == 401
             # Tamper expiry
             assert c2.get("/api/actions", cookies={auth_mod.COOKIE_NAME: f"{int(exp) + 10}.{sig}"}).status_code == 401
+            # Non-ASCII cookie signature returns 401 (never 500)
+            st_na, body_na = asyncio.run(
+                _raw_asgi_http(
+                    app,
+                    "GET",
+                    "/api/actions",
+                    headers={"Cookie": f"{auth_mod.COOKIE_NAME}={exp}.\xe9\xe9"},
+                )
+            )
+            assert st_na == 401 and body_na["code"] == "UNAUTHORIZED"
 
         # Expiry
         with patch("backend.auth.time.time", return_value=float(exp) + 5):
@@ -1090,6 +1121,81 @@ def test_a30_completed_only_after_last_frame_sent_and_failure_marks_failed(tmp_p
     ctrl._send_safely(last_frame2, 0.02, source="transition")
     final = ctrl.get_run(run2["run_id"])
     assert final["status"] == "failed" and final["reason"] == "send_failed" and final["phase"] is None
+
+
+def test_a30_final_send_race_isolates_old_and_new_runs(tmp_path: Path):
+    """A30: Concurrent trigger/stop during ending-home final send cannot preempt or cross-contaminate runs."""
+    lib = ActionLibrary(tmp_path)
+    _make_keyed_action(lib, "舞", key="dance", duration=0.04, start_j1=0.0, end_j1=0.2, peak_j1=0.2)
+    ctrl = Controller(_make_cfg(tmp_path, home_disable_time_s=0.04, transition_time_s=0.04), lib)
+    ctrl.probe_hardware_once()
+
+    r1, _ = ctrl.trigger_action("dance", "race-run-1")
+    r1_id = r1["run_id"]
+    assert _step_until(ctrl, lambda: ctrl.get_run(r1_id)["phase"] == "homing_end", timeout_s=2.0)
+    ctrl.transition_start_time = time.monotonic() - 10.0
+    final_frame, _ = ctrl._update_transition()
+    assert final_frame is not None
+
+    send_entered = threading.Event()
+    send_release = threading.Event()
+    orig_send = ctrl.slaves[0].send_joint_states
+    stale_error: list[Exception] = []
+    barrier = threading.Barrier(2)
+
+    def blocking_send(js):
+        send_entered.set()
+        send_release.wait(timeout=3.0)
+        raise RuntimeError("stale send failure")
+
+    ctrl.slaves[0].send_joint_states = blocking_send
+
+    def sender():
+        barrier.wait()
+        try:
+            ctrl._send_safely(final_frame, 0.02, source="transition")
+        except RuntimeError as e:
+            stale_error.append(e)
+
+    t_send = threading.Thread(target=sender)
+    t_send.start()
+    barrier.wait()
+    assert send_entered.wait(timeout=2.0)
+
+    # 1. While run1's final homing send is in-flight, new trigger MUST get ARM_BUSY (cannot preempt)
+    with pytest.raises(TriggerError) as ei:
+        ctrl.trigger_action("dance", "preempt-attempt")
+    assert ei.value.status_code == 409 and ei.value.code == "ARM_BUSY"
+
+    # 2. Stop run1 and immediately start run2 while run1's blocked send is still finishing
+    ctrl.stop_playback()
+    ctrl.slaves[0].send_joint_states = orig_send
+    r2, _ = ctrl.trigger_action("dance", "race-run-2")
+    r2_id = r2["run_id"]
+    assert r2_id != r1_id
+    assert ctrl.get_run(r2_id)["status"] == "running"
+
+    # Release run1's stale failing send -> MUST NOT alter run1 (stopped) or run2 (running)
+    send_release.set()
+    t_send.join(timeout=3.0)
+    assert len(stale_error) == 1
+
+    rec1 = ctrl.get_run(r1_id)
+    assert rec1["status"] == "stopped" and rec1["reason"] == "stopped" and rec1["phase"] is None
+    rec2 = ctrl.get_run(r2_id)
+    assert rec2["status"] == "running" and rec2["reason"] is None
+
+    # 3. Stale _broadcast_to_slaves guarded by owner_run_id skips sending after stop
+    sent_count = 0
+
+    def count_send(js):
+        nonlocal sent_count
+        sent_count += 1
+        orig_send(js)
+
+    ctrl.slaves[0].send_joint_states = count_send
+    assert ctrl._broadcast_to_slaves(_pose(0.1), owner_run_id=r1_id) is False
+    assert sent_count == 0
 
 
 def test_a31_stop_estop_disconnect_safety_gate_and_immutability(tmp_path: Path):
