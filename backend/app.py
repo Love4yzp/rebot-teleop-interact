@@ -7,22 +7,36 @@ when no USB arms are plugged in.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .auth import (
+    AuthConfig,
+    AuthMiddleware,
+    authenticate_scope,
+    build_clear_cookie_header,
+    build_set_cookie_header,
+    mint_session_cookie,
+)
 from .config import Config
-from .controller import Controller, ControllerError
+from .controller import Controller, ControllerError, TriggerError
 from .external_modes import ExternalModeError, ExternalModeManager
 from .models import (
     ActionMeta,
     ActionPatch,
+    AuthLoginRequest,
+    AuthStatusResponse,
     ExternalModeActionResponse,
     ExternalModeStatus,
     ExternalModeStopRequest,
@@ -32,12 +46,15 @@ from .models import (
     PlayQueueRequest,
     PlayRequest,
     RecordStartRequest,
+    RunStatusResponse,
     SafetyRequest,
     SettingsPatch,
     SettingsState,
     StateSnapshot,
+    TriggerRequest,
+    TriggerResponse,
 )
-from .storage import ActionLibrary
+from .storage import ActionKeyError, ActionLibrary
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +105,12 @@ class SnapshotHub:
 
 def build_app(cfg: Config | None = None) -> FastAPI:
     cfg = cfg or Config.from_env()
+    auth_cfg = AuthConfig.from_config(cfg)
+    if auth_cfg.auth_mode == "open":
+        log.warning(
+            "!!! AUTH DISABLED (auth_mode=open): REBOT_ADMIN_TOKEN and "
+            "REBOT_TRIGGER_TOKEN are both unset. Do NOT expose to untrusted networks."
+        )
     library = ActionLibrary(cfg.recordings_dir)
     library.migrate_legacy_slots()
     controller = Controller(cfg, library)
@@ -112,6 +135,7 @@ def build_app(cfg: Config | None = None) -> FastAPI:
                 "external_modes": external_modes,
                 "hub": hub,
                 "cfg": cfg,
+                "auth_cfg": auth_cfg,
             }
         finally:
             controller.request_shutdown()
@@ -119,12 +143,93 @@ def build_app(cfg: Config | None = None) -> FastAPI:
 
     app = FastAPI(title="rebot-teleop-interact", version="0.5.0", lifespan=lifespan)
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error_handler(request: Request, exc: RequestValidationError):
+        if request.url.path == "/api/trigger":
+            return JSONResponse(
+                status_code=422,
+                content={"code": "INVALID_REQUEST", "message": "触发请求参数无效"},
+            )
+        return await request_validation_exception_handler(request, exc)
+
+    if auth_cfg.allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=sorted(auth_cfg.allowed_origins),
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    # ----------------------------------------------------------------------
+    # Auth routes (public)
+    # ----------------------------------------------------------------------
+
+    @app.get("/api/auth/status", response_model=AuthStatusResponse)
+    async def auth_status(request: Request):
+        if auth_cfg.auth_mode == "open":
+            return AuthStatusResponse(auth_mode="open", authenticated=True)
+        role, _source = authenticate_scope(request.scope, auth_cfg)
+        return AuthStatusResponse(auth_mode="token", authenticated=(role == "admin"))
+
+    @app.post("/api/auth/login", response_model=AuthStatusResponse)
+    async def auth_login(request: Request, body: AuthLoginRequest):
+        if not auth_cfg.admin_token or not hmac.compare_digest(body.token, auth_cfg.admin_token):
+            return JSONResponse(
+                status_code=401,
+                content={"code": "UNAUTHORIZED", "message": "管理员令牌无效"},
+            )
+        cookie_val = mint_session_cookie(auth_cfg.admin_token, auth_cfg.cookie_ttl_s)
+        secure = request.url.scheme == "https"
+        resp = JSONResponse(
+            status_code=200,
+            content={"auth_mode": "token", "authenticated": True},
+        )
+        resp.headers["Set-Cookie"] = build_set_cookie_header(
+            cookie_val, auth_cfg.cookie_ttl_s, secure=secure
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/auth/logout")
+    async def auth_logout(request: Request):
+        secure = request.url.scheme == "https"
+        resp = JSONResponse(status_code=200, content={"ok": True})
+        resp.headers["Set-Cookie"] = build_clear_cookie_header(secure=secure)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    # ----------------------------------------------------------------------
+    # Showroom trigger & run status routes (trigger token allowed)
+    # ----------------------------------------------------------------------
+
+    @app.post("/api/trigger", status_code=202, response_model=TriggerResponse)
+    async def trigger(req: TriggerRequest):
+        try:
+            run, deduplicated = await run_in_threadpool(
+                controller.trigger_action, req.action, req.request_id
+            )
+        except TriggerError as e:
+            return JSONResponse(
+                status_code=e.status_code,
+                content={"code": e.code, "message": e.message},
+            )
+        return TriggerResponse(
+            run_id=run["run_id"],
+            status=run["status"],
+            expected_duration_s=run["expected_duration_s"],
+            deduplicated=deduplicated,
+        )
+
+    @app.get("/api/runs/{run_id}", response_model=RunStatusResponse)
+    async def get_run(run_id: str):
+        run = controller.get_run(run_id)
+        if run is None:
+            return JSONResponse(
+                status_code=404,
+                content={"code": "UNKNOWN_RUN", "message": f"未找到运行记录: {run_id}"},
+            )
+        return RunStatusResponse(**run)
 
     # ----------------------------------------------------------------------
     # REST routes
@@ -358,9 +463,19 @@ def build_app(cfg: Config | None = None) -> FastAPI:
     async def patch_action(action_id: str, body: ActionPatch):
         if not library.exists(action_id):
             raise HTTPException(status_code=404, detail="Action not found")
-        action = await run_in_threadpool(
-            library.update, action_id, body.name, body.default_play_mode
-        )
+        kwargs: dict = {
+            "name": body.name,
+            "default_play_mode": body.default_play_mode,
+        }
+        if "key" in body.model_fields_set:
+            kwargs["key"] = body.key
+        try:
+            action = await run_in_threadpool(library.update, action_id, **kwargs)
+        except ActionKeyError as e:
+            return JSONResponse(
+                status_code=e.status_code,
+                content={"code": e.code, "message": e.message},
+            )
         return ActionMeta(**action.meta_dict())
 
     @app.delete("/api/actions/{action_id}")
@@ -403,6 +518,9 @@ def build_app(cfg: Config | None = None) -> FastAPI:
         app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="frontend")
     else:
         log.warning("Frontend dist not found at %s; serving API only", static_dir)
+
+    # Outermost ASGI auth middleware (must be added LAST so it wraps CORS & routes)
+    app.add_middleware(AuthMiddleware, auth_cfg=auth_cfg)
 
     return app
 

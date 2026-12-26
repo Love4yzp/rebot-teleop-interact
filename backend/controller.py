@@ -21,15 +21,19 @@ import math
 import os
 import threading
 import time
+import uuid
+from collections import OrderedDict
 from copy import deepcopy
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import serial
 import serial.tools.list_ports
 
 from .config import Config
-from .models import Action, ControllerMode, PlayMode, TransitionKind
+from .models import Action, ControllerMode, PlayMode, RunStatus, TransitionKind
 from .pipermate import (
     PiPER_MateAgilex,
     clamp_joint_states_rad,
@@ -83,9 +87,13 @@ def _realpath_or_raw(path: Optional[str]) -> Optional[str]:
 
 
 def detect_slave_port(preferred_slave: Optional[str] = None) -> Optional[str]:
-    """Find the B601-DM slave serial port (HDSC CDC or CH343 on ReTerminal DM)."""
-    if preferred_slave and os.path.exists(preferred_slave):
-        return preferred_slave
+    """Find the B601-DM slave serial port (HDSC CDC or CH343 on ReTerminal DM).
+
+    When ``preferred_slave`` is explicitly configured, never fall back to
+    scanning unrelated serial devices.
+    """
+    if preferred_slave:
+        return preferred_slave if os.path.exists(preferred_slave) else None
 
     ports = list(serial.tools.list_ports.comports())
     candidates = [
@@ -113,6 +121,9 @@ def detect_master_port(
 ) -> Optional[tuple[str, int]]:
     """Find the reBot Arm 102 leader port (CH340), disambiguating multiple CH340s
     via read-only FashionStar servo probing with failure backoff.
+
+    When ``preferred_master`` is explicitly configured (or ``none``), never fall
+    back to scanning unrelated CH340 devices.
     """
     exclude_real = _realpath_or_raw(exclude_port)
     now = time.monotonic()
@@ -134,17 +145,22 @@ def detect_master_port(
         if failed_cooldowns is not None:
             failed_cooldowns[dev] = now + _MASTER_PROBE_COOLDOWN_S
 
-    if preferred_master and os.path.exists(preferred_master):
-        if _realpath_or_raw(preferred_master) != exclude_real:
-            if _on_cooldown(preferred_master):
-                return None
-            matched_baud = _detect_baud(preferred_master)
-            if matched_baud is not None:
-                if failed_cooldowns is not None:
-                    failed_cooldowns.pop(preferred_master, None)
-                return preferred_master, matched_baud
-            _mark_failed(preferred_master)
+    if preferred_master:
+        if preferred_master.strip().lower() == "none":
             return None
+        if not os.path.exists(preferred_master):
+            return None
+        if _realpath_or_raw(preferred_master) == exclude_real:
+            return None
+        if _on_cooldown(preferred_master):
+            return None
+        matched_baud = _detect_baud(preferred_master)
+        if matched_baud is not None:
+            if failed_cooldowns is not None:
+                failed_cooldowns.pop(preferred_master, None)
+            return preferred_master, matched_baud
+        _mark_failed(preferred_master)
+        return None
 
     ports = list(serial.tools.list_ports.comports())
     candidates = [
@@ -584,6 +600,55 @@ class ControllerError(Exception):
     """Raised when a command is invalid in the current mode or hardware state."""
 
 
+class TriggerError(ControllerError):
+    """Structured error returned by ``POST /api/trigger`` and ``GET /api/runs/{id}``."""
+
+    def __init__(self, status_code: int, code: str, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+@dataclass
+class RunRecord:
+    run_id: str
+    action: str
+    request_id: str
+    status: RunStatus
+    reason: Optional[str]
+    started_at: str
+    ended_at: Optional[str]
+    expected_duration_s: float
+
+    def to_dict(self) -> dict:
+        return {
+            "run_id": self.run_id,
+            "action": self.action,
+            "request_id": self.request_id,
+            "status": self.status,
+            "reason": self.reason,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "expected_duration_s": self.expected_duration_s,
+        }
+
+
+@dataclass
+class _TriggerReservation:
+    run_id: str
+    action_key: str
+    request_id: str
+    done: threading.Event = field(default_factory=threading.Event)
+    cancelled_reason: Optional[Literal["stopped", "estop", "offline", "busy"]] = None
+    outcome_run: Optional[dict] = None
+    outcome_error: Optional[TriggerError] = None
+
+
 class Controller:
     def __init__(self, cfg: Config, library: ActionLibrary):
         self.cfg = cfg
@@ -665,6 +730,14 @@ class Controller:
         self._listeners: list = []
         # Optional lock-free provider returning (external_mode_id, external_mode_name)
         self._external_mode_provider = None
+
+        # Headless trigger runs & bounded in-memory idempotency table
+        self._max_runs: int = max(256, int(getattr(cfg, "idempotency_max_entries", 512)))
+        self._runs: OrderedDict[str, RunRecord] = OrderedDict()
+        self._request_id_to_run: dict[str, str] = {}
+        self._active_reservation: Optional[_TriggerReservation] = None
+        self._active_run_id: Optional[str] = None
+        self._complete_run_after_send: Optional[str] = None
 
     def set_external_mode_provider(self, fn) -> None:
         self._external_mode_provider = fn
@@ -788,7 +861,10 @@ class Controller:
                             cur_slave_port = port
 
             # 2. Probe & attach master arm independently (never blocks playback)
-            if need_master:
+            master_disabled = bool(
+                self.cfg.master_port and self.cfg.master_port.strip().lower() == "none"
+            )
+            if need_master and not master_disabled:
                 detected = detect_master_port(
                     preferred_master=self.cfg.master_port,
                     exclude_port=cur_slave_port,
@@ -894,7 +970,7 @@ class Controller:
                 self.mode == "transition" and self.transition_kind in ("to_follow", "to_record")
             )
             if need_fallback:
-                self._stop_active_locked()
+                self._stop_active_locked(cancel_run_reason="master_disconnected")
                 self.mode = "standby" if self.slaves else "offline"
                 self.last_error = f"主臂已断开（{reason}），已安全退回待机"
                 log.warning("Master lost (%s); fell back to %s", reason, self.mode)
@@ -913,7 +989,8 @@ class Controller:
             self.slave_port = None
             self._cancel_autoplay_locked()
             self._boot_autoplay_consumed = True
-            self._stop_active_locked()
+            self._cancel_reservation_locked("offline")
+            self._stop_active_locked(cancel_run_reason="slave_disconnected", fail_run=True)
             if self.mode not in ("released", "paused"):
                 self.mode = "offline"
             self.last_error = f"从臂已断开（{reason}）"
@@ -1177,16 +1254,271 @@ class Controller:
                 out[k] = v
         return out
 
-    def _broadcast_to_slaves(self, js: dict[str, float]) -> None:
+    def _broadcast_to_slaves(self, js: dict[str, float]) -> bool:
         with self.lock:
             slaves = list(self.slaves)
             if not slaves or self.mode in ("paused", "offline", "released") or self._recovering:
-                return
+                return False
         safe_js = clamp_joint_states_rad(js)
         for slave in slaves:
             slave.send_joint_states(safe_js)
         with self.lock:
             self.last_output_joint_states = deepcopy(safe_js)
+        return True
+
+    # ------------------------------------------------------------------
+    # Trigger runs & bounded idempotency (contract §4, §5)
+    # ------------------------------------------------------------------
+    def _store_run_locked(self, run: RunRecord) -> None:
+        self._runs[run.run_id] = run
+        self._request_id_to_run[run.request_id] = run.run_id
+        self._evict_runs_locked()
+
+    def _evict_runs_locked(self) -> None:
+        if len(self._runs) <= self._max_runs:
+            return
+        to_remove: list[str] = []
+        excess = len(self._runs) - self._max_runs
+        for rid, rec in self._runs.items():
+            if excess <= 0:
+                break
+            if rec.status != "running":
+                to_remove.append(rid)
+                excess -= 1
+        for rid in to_remove:
+            rec = self._runs.pop(rid, None)
+            if rec is not None and self._request_id_to_run.get(rec.request_id) == rid:
+                self._request_id_to_run.pop(rec.request_id, None)
+
+    def _finish_run_locked(
+        self,
+        run_id: Optional[str],
+        status: RunStatus,
+        reason: str,
+    ) -> None:
+        if not run_id:
+            return
+        rec = self._runs.get(run_id)
+        if rec is not None and rec.status == "running":
+            rec.status = status
+            rec.reason = reason
+            rec.ended_at = _now_iso()
+        if self._active_run_id == run_id:
+            self._active_run_id = None
+        if self._complete_run_after_send == run_id:
+            self._complete_run_after_send = None
+        self._evict_runs_locked()
+
+    def _cancel_reservation_locked(
+        self,
+        reason: Literal["stopped", "estop", "offline", "busy"],
+    ) -> None:
+        res = self._active_reservation
+        if res is not None and res.cancelled_reason is None:
+            res.cancelled_reason = reason
+
+    def _check_trigger_state_locked(self) -> None:
+        if self._recovering:
+            raise TriggerError(409, "ARM_BUSY", "正在恢复中，请稍后重试")
+        if self.mode == "paused":
+            raise TriggerError(409, "ARM_ESTOP", "急停已锁定，请先解除锁定")
+        if self.mode == "offline":
+            raise TriggerError(409, "ARM_OFFLINE", "从臂离线")
+        if self.mode in ("follow", "record", "return_to_follow"):
+            raise TriggerError(409, "ARM_IN_TELEOP", "机械臂正在遥操作或录制中")
+        if self.mode == "transition":
+            if self.transition_kind in ("to_follow", "to_record"):
+                raise TriggerError(409, "ARM_IN_TELEOP", "机械臂正在进入遥操作或录制")
+            raise TriggerError(409, "ARM_BUSY", "机械臂正在执行过渡动作")
+        if self.mode in ("released", "playback"):
+            raise TriggerError(409, "ARM_BUSY", "机械臂当前忙或已让出硬件")
+        if not self.slaves:
+            raise TriggerError(409, "ARM_OFFLINE", "从臂离线")
+        if self.mode != "standby":
+            raise TriggerError(409, "ARM_BUSY", "机械臂不在待机状态")
+
+    def _estimate_trigger_duration(self, from_js: dict[str, float], action: Action) -> float:
+        if not action.frames:
+            return 0.0
+        raw_first = action.frames[0]["joint_states"]
+        to_js = clamp_joint_states_rad(deepcopy(raw_first))
+        if "gripper" not in to_js:
+            to_js["gripper"] = float(from_js.get("gripper", 0.0))
+        trans_s = self._adaptive_duration(from_js, to_js, self.cfg.transition_time_s)
+        action_s = float(action.frames[-1]["t"]) if len(action.frames) > 1 else 0.0
+        return round(trans_s + max(0.0, action_s), 3)
+
+    def _lookup_request_id_locked(
+        self,
+        action_key: str,
+        request_id: str,
+    ) -> tuple[Optional[dict], Optional[_TriggerReservation]]:
+        existing_id = self._request_id_to_run.get(request_id)
+        if existing_id is not None:
+            existing = self._runs.get(existing_id)
+            if existing is not None:
+                if existing.action != action_key:
+                    raise TriggerError(
+                        409,
+                        "REQUEST_ID_CONFLICT",
+                        f"request_id '{request_id}' 已用于动作 '{existing.action}'",
+                    )
+                return existing.to_dict(), None
+        res = self._active_reservation
+        if res is not None and res.request_id == request_id:
+            if res.action_key != action_key:
+                raise TriggerError(
+                    409,
+                    "REQUEST_ID_CONFLICT",
+                    f"request_id '{request_id}' 已用于动作 '{res.action_key}'",
+                )
+            return None, res
+        return None, None
+
+    def get_run(self, run_id: str) -> Optional[dict]:
+        with self.lock:
+            rec = self._runs.get(run_id)
+            return rec.to_dict() if rec is not None else None
+
+    def trigger_action(self, action_key: str, request_id: str) -> tuple[dict, bool]:
+        """Trigger an action strictly by key with idempotency and two-phase reservation.
+
+        Returns ``(run_dict, deduplicated)``. Reads ``ActionLibrary`` strictly
+        outside ``self.lock`` and runs ``_ensure_slave_torque()`` outside ``self.lock``.
+        """
+        # Step 1: check request_id before looking at arm state (contract §4.1)
+        with self.lock:
+            existing, wait_res = self._lookup_request_id_locked(action_key, request_id)
+        if existing is not None:
+            return existing, True
+        if wait_res is not None:
+            wait_res.done.wait()
+            if wait_res.outcome_error is not None:
+                raise wait_res.outcome_error
+            if wait_res.outcome_run is not None:
+                return dict(wait_res.outcome_run), True
+            raise TriggerError(503, "ARM_FAULT", "并发预约未返回结果")
+
+        # Step 2: load action strictly outside controller.lock
+        action = self.library.find_by_key(action_key)
+        if action is None:
+            raise TriggerError(404, "UNKNOWN_ACTION", f"未找到动作 key: {action_key}")
+        if not action.frames:
+            raise TriggerError(503, "ARM_FAULT", f"动作 '{action_key}' 没有有效帧")
+
+        # Step 3: re-check request_id, check state, establish reservation under lock
+        with self.lock:
+            existing, wait_res = self._lookup_request_id_locked(action_key, request_id)
+            if existing is not None:
+                return existing, True
+            if wait_res is None:
+                if self._active_reservation is not None:
+                    raise TriggerError(409, "ARM_BUSY", "已有触发预约正在准备中")
+                self._check_trigger_state_locked()
+                self._cancel_autoplay_locked()
+                res = _TriggerReservation(
+                    run_id=uuid.uuid4().hex,
+                    action_key=action_key,
+                    request_id=request_id,
+                )
+                self._active_reservation = res
+                est_from = self._current_output_js()
+        if wait_res is not None:
+            wait_res.done.wait()
+            if wait_res.outcome_error is not None:
+                raise wait_res.outcome_error
+            if wait_res.outcome_run is not None:
+                return dict(wait_res.outcome_run), True
+            raise TriggerError(503, "ARM_FAULT", "并发预约未返回结果")
+
+        # Step 4: enable slave torque outside controller.lock
+        try:
+            try:
+                from_js = self._ensure_slave_torque()
+            except Exception as e:  # noqa: BLE001
+                err = TriggerError(503, "ARM_FAULT", f"使能力矩失败: {e}")
+                with self.lock:
+                    if self._active_reservation is res:
+                        self._active_reservation = None
+                    res.outcome_error = err
+                raise err from e
+
+            # Step 5: re-verify reservation and commit under lock
+            with self.lock:
+                if self._active_reservation is res:
+                    self._active_reservation = None
+
+                cancelled = res.cancelled_reason
+                if cancelled == "stopped":
+                    now = _now_iso()
+                    run = RunRecord(
+                        run_id=res.run_id,
+                        action=action_key,
+                        request_id=request_id,
+                        status="stopped",
+                        reason="stopped",
+                        started_at=now,
+                        ended_at=now,
+                        expected_duration_s=self._estimate_trigger_duration(est_from, action),
+                    )
+                    self._store_run_locked(run)
+                    res.outcome_run = run.to_dict()
+                    return dict(res.outcome_run), False
+                if cancelled == "estop":
+                    err = TriggerError(409, "ARM_ESTOP", "预约期间触发急停")
+                    res.outcome_error = err
+                    raise err
+                if cancelled == "offline":
+                    err = TriggerError(409, "ARM_OFFLINE", "预约期间从臂断开")
+                    res.outcome_error = err
+                    raise err
+                if cancelled == "busy":
+                    err = TriggerError(409, "ARM_BUSY", "预约期间状态已变更")
+                    res.outcome_error = err
+                    raise err
+
+                try:
+                    self._check_trigger_state_locked()
+                except TriggerError as err:
+                    res.outcome_error = err
+                    raise
+
+                self._stop_active_locked(cancel_run_reason=None)
+                expected_duration_s = self._estimate_trigger_duration(from_js, action)
+                run = RunRecord(
+                    run_id=res.run_id,
+                    action=action_key,
+                    request_id=request_id,
+                    status="running",
+                    reason=None,
+                    started_at=_now_iso(),
+                    ended_at=None,
+                    expected_duration_s=expected_duration_s,
+                )
+                self._store_run_locked(run)
+                self._active_run_id = run.run_id
+                self._complete_run_after_send = None
+                self.play_queue = [action]
+                self.play_queue_index = 0
+                self.current_play_mode = "once"
+                self.playback_origin = "standby"
+                self.playback_loop_count = 0
+                self.last_error = None
+                self._begin_transition_to_action_locked(
+                    from_js=from_js,
+                    action=action,
+                    play_mode="once",
+                    min_duration_s=self.cfg.transition_time_s,
+                )
+                res.outcome_run = run.to_dict()
+                return dict(res.outcome_run), False
+        finally:
+            with self.lock:
+                if self._active_reservation is res:
+                    self._active_reservation = None
+                if res.outcome_run is None and res.outcome_error is None:
+                    res.outcome_error = TriggerError(503, "ARM_FAULT", "触发未完成")
+            res.done.set()
 
     # ------------------------------------------------------------------
     # Public commands (called by REST handlers)
@@ -1203,7 +1535,8 @@ class Controller:
             self._cancel_autoplay_locked()
             if self.mode == "released":
                 raise ControllerError("硬件已让出，请先点击「收回硬件」")
-            self._stop_active_locked()
+            self._cancel_reservation_locked("busy")
+            self._stop_active_locked(cancel_run_reason="replaced")
             self.mode = "standby" if self.slaves else "offline"
             log.info("Entered %s", self.mode)
 
@@ -1219,13 +1552,15 @@ class Controller:
                 raise ControllerError("主臂未连接，无法开启遥操（动作回放不受影响）")
             if self.mode == "follow":
                 return
+            self._cancel_reservation_locked("busy")
 
         from_js = self._ensure_slave_torque()
         with self.lock:
             self._reject_if_motion_locked()
             if not self.slaves or self.master is None or self.mode == "released":
                 raise ControllerError("硬件状态已变化，请重试")
-            self._stop_active_locked()
+            self._cancel_reservation_locked("busy")
+            self._stop_active_locked(cancel_run_reason="replaced")
             self.transition_kind = "to_follow"
             self.transition_start_time = time.monotonic()
             self.transition_duration_s = self.cfg.follow_transition_time_s
@@ -1254,13 +1589,15 @@ class Controller:
             if self.mode == "follow":
                 self._begin_record_locked(name)
                 return
+            self._cancel_reservation_locked("busy")
 
         from_js = self._ensure_slave_torque()
         with self.lock:
             self._reject_if_motion_locked()
             if not self.slaves or self.master is None or self.mode == "released":
                 raise ControllerError("硬件状态已变化，请重试")
-            self._stop_active_locked()
+            self._cancel_reservation_locked("busy")
+            self._stop_active_locked(cancel_run_reason="replaced")
             self._pending_record_name = name
             self.transition_kind = "to_record"
             self.transition_start_time = time.monotonic()
@@ -1333,13 +1670,15 @@ class Controller:
             if not self.slaves:
                 raise ControllerError("从臂未连接，无法执行动作")
             origin = "follow" if self.mode == "follow" else "standby"
+            self._cancel_reservation_locked("busy")
 
         from_js = self._ensure_slave_torque()
         with self.lock:
             self._reject_if_motion_locked()
             if not self.slaves or self.mode == "released":
                 raise ControllerError("从臂状态已变化，无法执行动作")
-            self._stop_active_locked()
+            self._cancel_reservation_locked("busy")
+            self._stop_active_locked(cancel_run_reason="replaced")
             self.play_queue = actions
             self.play_queue_index = 0
             self.current_play_mode = mode
@@ -1357,15 +1696,18 @@ class Controller:
     def stop_playback(self) -> None:
         with self.lock:
             self._cancel_autoplay_locked()
+            self._cancel_reservation_locked("stopped")
             if self.mode in ("playback", "transition", "return_to_follow"):
                 origin = self.playback_origin
-                self._stop_active_locked()
+                self._stop_active_locked(cancel_run_reason="stopped")
                 if not self.slaves:
                     self.mode = "offline"
                 elif origin == "follow" and self.master is not None:
                     self._begin_return_to_follow_locked()
                 else:
                     self.mode = "standby"
+            elif self._active_run_id is not None:
+                self._finish_run_locked(self._active_run_id, "stopped", "stopped")
 
     def home_and_disable(self) -> None:
         """Slowly move slave to zero pose, settle, then disable torque and stay in standby."""
@@ -1376,7 +1718,8 @@ class Controller:
                 raise ControllerError("硬件已让出")
             if not self.slaves:
                 raise ControllerError("从臂未连接")
-            self._stop_active_locked()
+            self._cancel_reservation_locked("busy")
+            self._stop_active_locked(cancel_run_reason="replaced")
             if not any(getattr(s, "torque_enabled", True) for s in self.slaves):
                 self.mode = "standby"
                 return
@@ -1402,6 +1745,7 @@ class Controller:
         with self.lock:
             self._cancel_autoplay_locked()
             self._boot_autoplay_consumed = True
+            self._cancel_reservation_locked("estop")
             if self._recovering:
                 self._recover_abort.set()
                 self.last_error = "已中止复位（急停）"
@@ -1409,7 +1753,7 @@ class Controller:
                 return
             if self.mode in ("paused", "offline", "released"):
                 return
-            self._stop_active_locked()
+            self._stop_active_locked(cancel_run_reason="estop")
             self.mode = "paused"
             log.warning("Paused (emergency stop; slave holding current pose)")
 
@@ -1444,7 +1788,8 @@ class Controller:
                 self._reject_if_motion_locked()
                 self._cancel_autoplay_locked()
                 self._boot_autoplay_consumed = True
-                self._stop_active_locked()
+                self._cancel_reservation_locked("busy")
+                self._stop_active_locked(cancel_run_reason="replaced")
                 self.mode = "released"
                 master = self.master
                 slaves = list(self.slaves)
@@ -1529,7 +1874,8 @@ class Controller:
             self._recover_phase2 = False
             self._recover_progress = 0.0
             self._recover_abort.clear()
-            self._stop_active_locked()
+            self._cancel_reservation_locked("busy")
+            self._stop_active_locked(cancel_run_reason="replaced")
             self.mode = "paused"
             self.last_error = None
             from_js = deepcopy(self._current_output_js())
@@ -1613,7 +1959,17 @@ class Controller:
     # ------------------------------------------------------------------
     # Internal mode transitions
     # ------------------------------------------------------------------
-    def _stop_active_locked(self) -> None:
+    def _stop_active_locked(
+        self,
+        cancel_run_reason: Optional[str] = "replaced",
+        fail_run: bool = False,
+    ) -> None:
+        if cancel_run_reason is not None and self._active_run_id is not None:
+            self._finish_run_locked(
+                self._active_run_id,
+                "failed" if fail_run else "stopped",
+                cancel_run_reason,
+            )
         if self.mode == "record":
             self.record_buffer = []
             self.record_action_name = None
@@ -1906,7 +2262,10 @@ class Controller:
                 if origin == "follow" and self.master is not None:
                     self._begin_return_to_follow_locked()
                 else:
-                    self._stop_active_locked()
+                    pending_id = self._active_run_id
+                    self._stop_active_locked(cancel_run_reason=None)
+                    if pending_id is not None:
+                        self._complete_run_after_send = pending_id
                     self.mode = "standby"
                     log.info("Once playback completed → standby")
                 return target_end
@@ -2054,14 +2413,29 @@ class Controller:
     def _send_safely(self, target_js: dict[str, float], dt: float, source: str) -> Optional[dict[str, float]]:
         send_js = self._apply_safety(target_js, dt, source=source)
         if send_js is None:
+            with self.lock:
+                self._finish_run_locked(self._active_run_id, "failed", "safety_gate")
             self.pause()
             return None
         try:
-            self._broadcast_to_slaves(send_js)
+            sent_ok = self._broadcast_to_slaves(send_js)
         except (serial.SerialException, OSError) as e:
+            with self.lock:
+                self._finish_run_locked(self._active_run_id, "failed", "send_failed")
             self._handle_slave_disconnect(str(e))
             return None
-        return send_js
+        except Exception:
+            with self.lock:
+                self._finish_run_locked(self._active_run_id, "failed", "send_failed")
+            raise
+        with self.lock:
+            pending_id = self._complete_run_after_send
+            if pending_id is not None:
+                if sent_ok:
+                    self._finish_run_locked(pending_id, "completed", "completed")
+                else:
+                    self._finish_run_locked(pending_id, "failed", "send_failed")
+        return send_js if sent_ok else None
 
     def run(self) -> None:
         update_interval = 1.0 / max(1, self.cfg.update_rate_hz)
