@@ -106,19 +106,42 @@ FastAPI (backend/app.py)
 
 ## 展厅无头控制面与鉴权
 
-展厅部署建议使用 `deploy/docker-compose.showroom.yml` 覆盖文件（`nice -10` + `SYS_NICE`、固定 `SLAVE_PORT`、`MASTER_PORT=none`、强制鉴权、关闭开机自播），契约与验收见 [docs/showroom/contract.md](docs/showroom/contract.md) 与 [docs/showroom/acceptance.md](docs/showroom/acceptance.md)：
+展厅主控盒支持 **J4012** 或 **RK3576**（本期不做 R2100），部署使用 `deploy/docker-compose.showroom.yml` 覆盖文件（`nice -10` + `SYS_NICE`、固定 `SLAVE_PORT`、默认 `MASTER_PORT=none`、强制鉴权、关闭开机自播），契约与验收见 [docs/showroom/contract.md](docs/showroom/contract.md) 与 [docs/showroom/acceptance.md](docs/showroom/acceptance.md)。
+
+**请将令牌写入 `.env` 文件（例如权限 `chmod 600 .env`，不要提交进 Git），不要直接写在命令行以免进入命令历史：**
 
 ```bash
-SLAVE_PORT=/dev/serial/by-id/<b601-dm> \
-REBOT_ADMIN_TOKEN=<admin-token> \
-REBOT_TRIGGER_TOKEN=<trigger-token> \
-docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml up -d
+# .env（示例，token 须为纯 ASCII 且两者不得相等）
+SLAVE_PORT=/dev/serial/by-id/<b601-dm>
+REBOT_ADMIN_TOKEN=<ascii-admin-token>
+REBOT_TRIGGER_TOKEN=<ascii-trigger-token>
 ```
 
-部署前用只读脚本校验展厅动作（`dance` / `lift` 的 key、有限值、始末回零容差与速度限值）：
+### 第一步：接主臂录制动作并设置 key
+
+`deploy/docker-compose.showroom.yml` 默认 `MASTER_PORT=none`。首次或需要重录 `dance` / `lift` 时，先在 `.env` 中临时加上主臂固定路径：
+
+```bash
+# 临时添加到 .env：
+MASTER_PORT=/dev/serial/by-id/<rebot-leader>
+```
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml up -d
+```
+
+打开网页用管理员令牌登录后，完成 `dance`、`lift` 的录制，并在动作卡片「更多 → 设置触发 Key」中分别绑定 `dance`、`lift`。随后运行只读校验脚本（检查 key、完整有限值、关节限位与速度限值；首末帧距零距离仅作 `INFO:` 信息输出，触发时会自动回零）：
 
 ```bash
 uv run python scripts/check_showcase_actions.py --dir ./recordings
+```
+
+### 第二步：切回展厅运行模式
+
+校验通过后，从 `.env` 删除或注释 `MASTER_PORT`（恢复默认 `MASTER_PORT=none`，零次主臂探测），重启服务即可进入展厅模式：
+
+```bash
+docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml up -d
 ```
 
 ## 数据与存储

@@ -1,4 +1,4 @@
-# 通用展厅契约（v1.1）
+# 通用展厅契约（v1.2）
 
 适用两仓：`Love4yzp/rebot-teleop-interact`（下称 arm）与 `openvoicestream` 的 `agent/ovs_agent/apps/showroom_director/`（下称 director）。
 两仓只通过本文的 HTTP 接口耦合，不互相 import。改接口先改本文。
@@ -12,15 +12,15 @@
                      └──WS──> OVS server(:8621)；LLM(:1828，可选)
 ```
 
-| 端口 | 服务 | J4012（首选） | R2100 / CM5 |
+| 端口 | 服务 | J4012 | RK3576（8 GB） |
 |---|---|---|---|
 | 5000 | arm | 有，nice -10 | 有，nice -10 |
 | 8000 | reachy-mini-daemon | B2 本机；B1 在 Reachy 内 | 同左 |
-| 8621 | OVS server | GPU TensorRT | CPU，ASR 2 线程 + TTS 2 线程 |
-| 1828 | edge-llm | 可选 | 不部署（可接外部 LLM） |
+| 8621 | OVS server | GPU TensorRT | NPU，`rk3576-default`（Qwen3-ASR + Matcha），基于 `docker-compose.rk.yml` |
+| 1828 | edge-llm | 可选 | 不部署：仓库已注明本地 MiniCPM5 在 RK3576 不可行。闲聊需接外部 LLM；没有时只回固定话，动作触发不受影响 |
 | 18000 | director 面板与按钮 | 有 | 有 |
 
-R2000（CM4）不作主控盒。形态 A：`reachy.enabled: false`。形态 B1：director 跑在无线 Reachy 的 CM4 上，跨网访问盒子；B2：Reachy 用 USB 接盒子。形态只由配置切换。
+主控盒为 J4012 或 RK3576，本期不做 R2100；R2000（CM4）不作主控盒。形态 A：`reachy.enabled: false`。形态 B1：director 跑在无线 Reachy 的 CM4 上，跨网访问盒子；B2：Reachy 用 USB 接盒子。形态只由配置切换。
 
 ## 2. arm 鉴权
 
