@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
@@ -10,6 +11,16 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 ACTION_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def normalize_phrase_text(text: str) -> str:
+    """Fold case and strip whitespace/punctuation/control chars for phrase matching."""
+    folded = text.casefold()
+    return "".join(
+        ch
+        for ch in folded
+        if not ch.isspace() and unicodedata.category(ch)[0] not in ("P", "Z", "C")
+    )
 
 
 def _clean_invocation_text(value, *, field_name: str, max_len: int) -> str:
@@ -28,10 +39,13 @@ def _clean_invocation_list(value, *, field_name: str, min_items: int, max_items:
         raise ValueError(f"{field_name} 必须是字符串数组")
     if not (min_items <= len(value) <= max_items):
         raise ValueError(f"{field_name} 条数必须为 {min_items}-{max_items}")
-    return [
-        _clean_invocation_text(item, field_name=f"{field_name}[{i}]", max_len=32)
-        for i, item in enumerate(value)
-    ]
+    cleaned: list[str] = []
+    for i, item in enumerate(value):
+        text = _clean_invocation_text(item, field_name=f"{field_name}[{i}]", max_len=32)
+        if not normalize_phrase_text(text):
+            raise ValueError(f"{field_name}[{i}] 去掉标点空白后不能为空")
+        cleaned.append(text)
+    return cleaned
 
 
 class Invocation(BaseModel):

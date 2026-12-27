@@ -200,6 +200,10 @@ def test_a71_invocation_patch_validation_and_null_semantics(tmp_path: Path):
             {"invocation": {"phrases": ["p" + str(i) for i in range(11)], "start": "x"}},
             {"invocation": {"phrases": [""], "start": "x"}},
             {"invocation": {"phrases": ["   "], "start": "x"}},
+            {"invocation": {"phrases": ["！！"], "objects": [], "start": "x"}},
+            {"invocation": {"phrases": ["...，。"], "objects": [], "start": "x"}},
+            {"invocation": {"phrases": ["ok"], "objects": ["！！"], "start": "x"}},
+            {"invocation": {"phrases": ["ok"], "objects": ["  ...  "], "start": "x"}},
             {"invocation": {"phrases": ["a" * 33], "start": "x"}},
             {"invocation": {"phrases": [123], "start": "x"}},
             {"invocation": {"phrases": ["a\tb"], "start": "x"}},
@@ -323,8 +327,8 @@ def test_a72_phrase_conflict_normalized_and_concurrent(tmp_path: Path):
 # A73: take_over semantics and failure injection
 # ---------------------------------------------------------------------------
 
-def test_a73_take_over_moves_key_invocation_and_never_duplicates(tmp_path: Path):
-    """A73: take_over moves key/invocation, no duplicate holder, failure leaves zero holders."""
+def test_a73_take_over_moves_key_invocation_and_never_duplicates(tmp_path: Path, caplog):
+    """A73: take_over moves key/phrases, always clears old phrases, restores on failure."""
     lib = ActionLibrary(tmp_path)
     old = lib.create(frames=_frames(), name="旧动作")
     new = lib.create(frames=_frames(), name="新动作")
@@ -339,7 +343,7 @@ def test_a73_take_over_moves_key_invocation_and_never_duplicates(tmp_path: Path)
     assert getattr(exc, "status_code", None) == 409
     assert getattr(exc, "code", None) == "KEY_CONFLICT"
 
-    # take_over without invocation moves invocation too
+    # take_over without invocation moves invocation and clears the old action
     moved = lib.update(new.id, key="dance", take_over=True)
     assert moved.key == "dance"
     assert moved.invocation == {
@@ -354,9 +358,8 @@ def test_a73_take_over_moves_key_invocation_and_never_duplicates(tmp_path: Path)
     assert new_after.key == "dance" and new_after.invocation == moved.invocation
     assert [a.id for a in reloaded.list() if a.key == "dance"] == [new.id]
 
-    # Explicit invocation in the take_over request stays on the new action;
-    # the old action keeps its invocation but loses the key.
-    keep_old = reloaded.create(frames=_frames(), name="保留旧口令")
+    # Explicit invocation on take_over is used and the old action is cleared too
+    keep_old = reloaded.create(frames=_frames(), name="旧口令动作")
     take_new = reloaded.create(frames=_frames(), name="带新口令接管")
     reloaded.update(
         keep_old.id,
@@ -364,27 +367,31 @@ def test_a73_take_over_moves_key_invocation_and_never_duplicates(tmp_path: Path)
         invocation={"phrases": ["举起来"], "objects": [], "start": "看我的。"},
     )
     explicit = {"phrases": ["新口令"], "objects": ["机器人"], "start": "新开场"}
-    result = reloaded.update(
-        take_new.id, key="lift", invocation=explicit, take_over=True
-    )
+    result = reloaded.update(take_new.id, key="lift", invocation=explicit, take_over=True)
     assert result.key == "lift" and result.invocation == explicit
     holder_after = reloaded.get(keep_old.id)
-    assert holder_after.key is None
-    assert holder_after.invocation == {
-        "phrases": ["举起来"],
-        "objects": [],
-        "start": "看我的。",
-    }
+    assert holder_after.key is None and holder_after.invocation is None
     assert [a.id for a in reloaded.list() if a.key == "lift"] == [take_new.id]
 
-    # Failure injection: fail writing the target after the old holder was cleared.
+    # take_over without invocation keeps the new action's own invocation when old has none
+    bare_old = reloaded.create(frames=_frames(), name="无口令旧动作")
+    own_new = reloaded.create(frames=_frames(), name="自有口令新动作")
+    reloaded.update(bare_old.id, key="bow")
+    reloaded.update(
+        own_new.id,
+        invocation={"phrases": ["鞠个躬"], "objects": [], "start": "好"},
+    )
+    taken_bare = reloaded.update(own_new.id, key="bow", take_over=True)
+    assert taken_bare.key == "bow"
+    assert taken_bare.invocation == {"phrases": ["鞠个躬"], "objects": [], "start": "好"}
+    assert reloaded.get(bare_old.id).key is None
+    assert reloaded.get(bare_old.id).invocation is None
+
+    # Failure injection: target write fails after old holder was cleared -> restore old
     fail_old = reloaded.create(frames=_frames(), name="失败旧")
     fail_new = reloaded.create(frames=_frames(), name="失败新")
-    reloaded.update(
-        fail_old.id,
-        key="wave",
-        invocation={"phrases": ["挥挥手"], "objects": [], "start": "你好"},
-    )
+    fail_old_inv = {"phrases": ["挥挥手"], "objects": [], "start": "你好"}
+    reloaded.update(fail_old.id, key="wave", invocation=fail_old_inv)
     target_path = reloaded._path(fail_new.id)
     orig_write = reloaded._atomic_write
 
@@ -395,21 +402,24 @@ def test_a73_take_over_moves_key_invocation_and_never_duplicates(tmp_path: Path)
 
     reloaded._atomic_write = failing_write  # type: ignore[method-assign]
     with pytest.raises(OSError):
-        reloaded.update(fail_new.id, key="wave", take_over=True)
+        reloaded.update(
+            fail_new.id,
+            key="wave",
+            invocation={"phrases": ["新挥挥手"], "objects": [], "start": "嗨"},
+            take_over=True,
+        )
     reloaded._atomic_write = orig_write  # type: ignore[method-assign]
 
     disk = ActionLibrary(tmp_path)
     holders = [a.id for a in disk.list() if a.key == "wave"]
-    assert len(holders) <= 1
-    assert holders == []
+    assert holders == [fail_old.id]  # restored: exactly the original holder
     disk_old = disk.get(fail_old.id)
     disk_new = disk.get(fail_new.id)
-    assert disk_old.key is None and disk_new.key is None
-    assert disk_new.invocation is None
-    # Cache reflects the persisted partial state (no stale "wave" holder)
-    assert all(a["key"] != "wave" for a in reloaded.catalog()["actions"])
+    assert disk_old.key == "wave" and disk_old.invocation == fail_old_inv
+    assert disk_new.key is None and disk_new.invocation is None
+    assert [a["key"] for a in reloaded.catalog()["actions"] if a["key"] == "wave"] == ["wave"]
 
-    # Failure on the first write leaves the old holder intact (still only one holder)
+    # Failure on the first holder write leaves the old holder intact
     ok_old = disk.create(frames=_frames(), name="首写旧")
     ok_new = disk.create(frames=_frames(), name="首写新")
     disk.update(ok_old.id, key="hop")
@@ -428,6 +438,114 @@ def test_a73_take_over_moves_key_invocation_and_never_duplicates(tmp_path: Path)
     disk2 = ActionLibrary(tmp_path)
     holders2 = [a.id for a in disk2.list() if a.key == "hop"]
     assert holders2 == [ok_old.id]
+
+    # Restore also failing: key may be left unheld, never duplicated, error logged
+    log_old = disk.create(frames=_frames(), name="恢复失败旧")
+    log_new = disk.create(frames=_frames(), name="恢复失败新")
+    disk.update(
+        log_old.id,
+        key="jump",
+        invocation={"phrases": ["跳一下"], "objects": [], "start": "跳"},
+    )
+    orig_write3 = disk._atomic_write
+    calls = {"n": 0}
+
+    def fail_after_first(path: Path, payload: dict) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            orig_write3(path, payload)
+            return
+        raise OSError("injected write failure including restore")
+
+    disk._atomic_write = fail_after_first  # type: ignore[method-assign]
+    with caplog.at_level("ERROR"):
+        with pytest.raises(OSError):
+            disk.update(log_new.id, key="jump", take_over=True)
+    disk._atomic_write = orig_write3  # type: ignore[method-assign]
+    disk3 = ActionLibrary(tmp_path)
+    holders3 = [a.id for a in disk3.list() if a.key == "jump"]
+    assert len(holders3) <= 1
+    assert holders3 == []
+    assert any("Failed to restore action" in rec.getMessage() for rec in caplog.records)
+
+
+def test_a76_take_over_with_same_key_and_same_phrases_via_patch(tmp_path: Path):
+    """A76: Re-record PATCH take_over reuses same key/phrases; third-party conflict untouched."""
+    cfg = _make_cfg(tmp_path)
+    app = build_app(cfg)
+    lib = ActionLibrary(tmp_path)
+    old = _make_keyed_action(lib, "旧舞蹈", key="dance")
+    new = _make_keyed_action(lib, "新舞蹈", key=None)
+    lib.update(
+        old.id,
+        invocation={"phrases": ["跳个舞"], "objects": [], "start": "好，看我跳。"},
+    )
+
+    with TestClient(app) as client:
+        r = client.patch(
+            f"/api/actions/{new.id}",
+            json={
+                "key": "dance",
+                "invocation": {
+                    "phrases": ["跳个舞", "跳舞"],
+                    "objects": ["机器人"],
+                    "start": "看我的",
+                },
+                "take_over": True,
+            },
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["key"] == "dance"
+        assert r.json()["invocation"] == {
+            "phrases": ["跳个舞", "跳舞"],
+            "objects": ["机器人"],
+            "start": "看我的",
+        }
+        old_after = lib.get(old.id)
+        assert old_after.key is None and old_after.invocation is None
+        catalog = client.get("/api/catalog").json()
+        assert [a["key"] for a in catalog["actions"]] == ["dance"]
+        assert catalog["actions"][0]["invocation"]["phrases"] == ["跳个舞", "跳舞"]
+
+        # Conflict with a third action still 409 and neither file is modified
+        holder = _make_keyed_action(lib, "旧动作", key="lift")
+        target = _make_keyed_action(lib, "新动作", key=None)
+        third = _make_keyed_action(lib, "第三动作", key="other")
+        lib.update(
+            holder.id,
+            invocation={"phrases": ["抬起来"], "objects": [], "start": "旧开场"},
+        )
+        lib.update(
+            third.id,
+            invocation={"phrases": ["举起来"], "objects": [], "start": "第三开场"},
+        )
+        holder_path = lib._path(holder.id)
+        target_path = lib._path(target.id)
+        holder_bytes = holder_path.read_bytes()
+        target_bytes = target_path.read_bytes()
+
+        r_conflict = client.patch(
+            f"/api/actions/{target.id}",
+            json={
+                "key": "lift",
+                "invocation": {
+                    "phrases": ["抬起来", "举起来"],
+                    "objects": [],
+                    "start": "新开场",
+                },
+                "take_over": True,
+            },
+        )
+        assert r_conflict.status_code == 409
+        body = r_conflict.json()
+        assert body["code"] == "PHRASE_CONFLICT"
+        assert "第三动作" in body["message"]
+        assert "旧动作" not in body["message"]
+        assert holder_path.read_bytes() == holder_bytes
+        assert target_path.read_bytes() == target_bytes
+        assert lib.get(holder.id).key == "lift"
+        assert lib.get(holder.id).invocation["phrases"] == ["抬起来"]
+        assert lib.get(target.id).key is None and lib.get(target.id).invocation is None
 
 
 # ---------------------------------------------------------------------------

@@ -507,10 +507,14 @@ def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_pat
             row_old = page.locator(".rec-row", has_text="旧舞蹈")
             row_old.wait_for(timeout=5000)
 
-            # Conflict flow: setting an occupied key prompts for take_over confirmation
+            # Re-record flow: same key AND same phrase prompts for take_over, then
+            # succeeds and clears both key and invocation on the old action.
             row_new.locator(".rec-row__more").click()
             row_new.get_by_role("menuitem", name="设置触发 Key").click()
             row_new.get_by_label("触发 Key").fill("dance")
+            row_new.get_by_label("口令").fill("跳个舞\n跳舞")
+            row_new.get_by_label("对象词").fill("机器人")
+            row_new.get_by_label("开场白").fill("看我表演")
             row_new.get_by_role("button", name="保存", exact=True).click()
 
             dialog = page.get_by_role("alertdialog")
@@ -524,9 +528,9 @@ def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_pat
             )
             old_meta = _actions_by_id(base_url)[old_id]
             assert new_meta["invocation"] == {
-                "phrases": ["跳个舞"],
-                "objects": [],
-                "start": "好，看我跳。",
+                "phrases": ["跳个舞", "跳舞"],
+                "objects": ["机器人"],
+                "start": "看我表演",
             }
             assert old_meta["key"] is None and old_meta["invocation"] is None
 

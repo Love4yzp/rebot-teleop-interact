@@ -13,7 +13,6 @@ import hashlib
 import json
 import logging
 import threading
-import unicodedata
 import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -21,7 +20,14 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from .models import ACTION_KEY_RE, Action, Invocation, PlayMode, SettingsState
+from .models import (
+    ACTION_KEY_RE,
+    Action,
+    Invocation,
+    PlayMode,
+    SettingsState,
+    normalize_phrase_text,
+)
 
 log = logging.getLogger(__name__)
 
@@ -42,14 +48,7 @@ class ActionKeyError(ActionLibraryError):
     """Raised when an action key has an invalid format or conflicts with another action."""
 
 
-def normalize_phrase(text: str) -> str:
-    """Fold case and strip whitespace/punctuation/control chars for phrase uniqueness."""
-    folded = text.casefold()
-    return "".join(
-        ch
-        for ch in folded
-        if not ch.isspace() and unicodedata.category(ch)[0] not in ("P", "Z", "C")
-    )
+normalize_phrase = normalize_phrase_text
 
 
 def validate_invocation(raw: object) -> dict | None:
@@ -341,7 +340,9 @@ class ActionLibrary:
                 target_invocation = holder.invocation
 
             if validated_invocation is not _UNSET or move_invocation:
-                ignore_ids = {holder.id} if (move_invocation and holder is not None) else set()
+                # On take_over the old holder's phrases are released, so it does
+                # not block reusing the same phrases on the new recording.
+                ignore_ids = {h.id for h in holders} if holder is not None else set()
                 self._validate_no_phrase_conflict(
                     action_id, target_invocation, ignore_ids=ignore_ids
                 )
@@ -358,22 +359,45 @@ class ActionLibrary:
 
             holder_updates: list[Action] = []
             for h in holders:
-                new_inv = h.invocation
-                if h.id == holder.id and move_invocation:
-                    new_inv = None
+                new_inv = None if h.id == holder.id else h.invocation
                 holder_updates.append(
                     replace(h, key=None, invocation=new_inv, updated_at=now)
                 )
 
             # Validation is complete. Clear the old holder(s) first so the key is
-            # never held by two actions at once; a failure may leave it unheld.
-            for h_new in holder_updates:
-                h_path = self._path(h_new.id)
-                self._atomic_write(h_path, h_new.full_dict())
-                self._refresh_catalog_cache(h_path, h_new)
-            self._atomic_write(path, action.full_dict())
+            # never held by two actions at once; on failure restore best-effort.
+            written_holders: list[Action] = []
+            try:
+                for h_new in holder_updates:
+                    h_path = self._path(h_new.id)
+                    self._atomic_write(h_path, h_new.full_dict())
+                    written_holders.append(h_new)
+                    self._refresh_catalog_cache(h_path, h_new)
+                self._atomic_write(path, action.full_dict())
+            except Exception:
+                self._restore_holders(holders, written_holders)
+                raise
             self._refresh_catalog_cache(path, action)
             return action
+
+    def _restore_holders(self, originals: list[Action], written: list[Action]) -> None:
+        """Best-effort restore of cleared holders after an interrupted take_over."""
+        if not written:
+            return
+        written_ids = {h.id for h in written}
+        for orig in originals:
+            if orig.id not in written_ids:
+                continue
+            orig_path = self._path(orig.id)
+            try:
+                self._atomic_write(orig_path, orig.full_dict())
+                self._refresh_catalog_cache(orig_path, orig)
+            except Exception as restore_err:  # noqa: BLE001
+                log.error(
+                    "Failed to restore action %s after take_over failure: %s",
+                    orig.id,
+                    restore_err,
+                )
 
     def delete(self, action_id: str) -> None:
         with self._lock:
