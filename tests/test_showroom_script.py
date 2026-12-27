@@ -131,6 +131,21 @@ def test_record_and_exhibit_toggle_master_port_only(tmp_path: Path) -> None:
     )
     before = _parse_env(env_file)
 
+    # Selecting the slave's own port (directly or through a symlink) is refused.
+    alias = tmp_path / "slave alias"
+    alias.symlink_to(slave)
+    for bad in (slave, alias):
+        refused = subprocess.run(
+            [str(SCRIPT), "record", "--env-file", str(env_file), "--master-port", str(bad), "--non-interactive"],
+            check=False,
+            env=base_env,
+            capture_output=True,
+            text=True,
+        )
+        assert refused.returncode != 0
+        assert "must differ from SLAVE_PORT" in refused.stderr
+        assert _parse_env(env_file) == before
+
     rec = subprocess.run(
         [str(SCRIPT), "record", "--env-file", str(env_file), "--master-port", str(leader), "--non-interactive"],
         check=True,

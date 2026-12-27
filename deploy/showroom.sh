@@ -366,6 +366,12 @@ cmd_record() {
     fi
   fi
 
+  local slave_port
+  slave_port="$(read_env_value "${env_file}" "SLAVE_PORT" || true)"
+  if [[ -n "${slave_port}" ]] && { [[ "${chosen}" == "${slave_port}" ]] || [[ "${chosen}" -ef "${slave_port}" ]]; }; then
+    die "MASTER_PORT must differ from SLAVE_PORT (${slave_port}); select the leader arm's port"
+  fi
+
   upsert_env_kv "${env_file}" "MASTER_PORT" "${chosen}"
   info "updated MASTER_PORT in ${env_file} (other keys preserved, mode 600)"
   echo "Next steps:"
