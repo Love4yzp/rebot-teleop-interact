@@ -1,4 +1,5 @@
 import type {
+  ActionInvocation,
   ActionMeta,
   AuthStatus,
   ExternalModeActionResponse,
@@ -14,6 +15,18 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn;
 }
 
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: "same-origin",
@@ -25,16 +38,26 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
       unauthorizedHandler?.();
     }
     let msg = "";
+    let code: string | undefined;
     try {
-      const data = (await res.json()) as { detail?: string; message?: string };
-      msg = data.message || data.detail || "";
+      const data = (await res.json()) as { detail?: string; message?: string; code?: string };
+      msg = data.message || (typeof data.detail === "string" ? data.detail : "") || "";
+      code = data.code;
     } catch {
       msg = await res.text().catch(() => "");
     }
-    throw new Error(msg || `${res.status} ${res.statusText}`);
+    throw new ApiError(msg || `${res.status} ${res.statusText}`, res.status, code);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+export interface ActionPatchPayload {
+  name?: string;
+  default_play_mode?: PlayMode;
+  key?: string | null;
+  invocation?: ActionInvocation | null;
+  take_over?: boolean;
 }
 
 export const api = {
@@ -107,6 +130,11 @@ export const api = {
     req<ActionMeta>(`/api/actions/${id}`, {
       method: "PATCH",
       body: JSON.stringify({ name }),
+    }),
+  updateAction: (id: string, patch: ActionPatchPayload) =>
+    req<ActionMeta>(`/api/actions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
     }),
   setActionKey: (id: string, key: string | null) =>
     req<ActionMeta>(`/api/actions/${id}`, {

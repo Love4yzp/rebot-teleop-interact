@@ -468,3 +468,101 @@ def test_e2e_a52_token_mode_login_snapshot_and_playback(browser, tmp_path: Path)
             assert page_errors == []
         finally:
             ctx.close()
+
+
+def _actions_by_id(base_url: str) -> dict[str, dict]:
+    with urllib.request.urlopen(f"{base_url}/api/actions", timeout=3) as resp:
+        return {item["id"]: item for item in json.load(resp)}
+
+
+def _wait_action_state(base_url: str, action_id: str, predicate, timeout_s: float = 5.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    last: dict | None = None
+    while time.monotonic() < deadline:
+        last = _actions_by_id(base_url).get(action_id)
+        if last is not None and predicate(last):
+            return last
+        time.sleep(0.05)
+    raise AssertionError(f"action {action_id} did not reach expected state; last={last!r}")
+
+
+def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_path: Path) -> None:
+    """Contract v1.6: edit key/phrases/objects/start, confirm take_over on key conflict, show phrase conflict."""
+    cfg = _make_e2e_cfg(tmp_path)
+    old_id = _seed_action(cfg.recordings_dir, "旧舞蹈", duration_s=0.35)
+    new_id = _seed_action(cfg.recordings_dir, "新舞蹈", duration_s=0.35)
+    lib = ActionLibrary(cfg.recordings_dir)
+    lib.update(
+        old_id,
+        key="dance",
+        invocation={"phrases": ["跳个舞"], "objects": [], "start": "好，看我跳。"},
+    )
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+            row_new = page.locator(".rec-row", has_text="新舞蹈")
+            row_new.wait_for(timeout=5000)
+            row_old = page.locator(".rec-row", has_text="旧舞蹈")
+            row_old.wait_for(timeout=5000)
+
+            # Conflict flow: setting an occupied key prompts for take_over confirmation
+            row_new.locator(".rec-row__more").click()
+            row_new.get_by_role("menuitem", name="设置触发 Key").click()
+            row_new.get_by_label("触发 Key").fill("dance")
+            row_new.get_by_role("button", name="保存", exact=True).click()
+
+            dialog = page.get_by_role("alertdialog")
+            dialog.wait_for(timeout=5000)
+            assert "旧舞蹈" in dialog.inner_text()
+            dialog.get_by_role("button", name="确认接管").click()
+
+            row_new.locator(".key-badge", has_text="dance").wait_for(timeout=5000)
+            new_meta = _wait_action_state(
+                base_url, new_id, lambda a: a["key"] == "dance" and a.get("invocation") is not None
+            )
+            old_meta = _actions_by_id(base_url)[old_id]
+            assert new_meta["invocation"] == {
+                "phrases": ["跳个舞"],
+                "objects": [],
+                "start": "好，看我跳。",
+            }
+            assert old_meta["key"] is None and old_meta["invocation"] is None
+
+            # Edit key + multi-line phrases + objects + start on the old action
+            row_old.locator(".rec-row__more").click()
+            row_old.get_by_role("menuitem", name="设置触发 Key").click()
+            row_old.get_by_label("触发 Key").fill("lift")
+            row_old.get_by_label("口令").fill("举起来\n抬起来")
+            row_old.get_by_label("对象词").fill("机器人")
+            row_old.get_by_label("开场白").fill("看我的")
+            row_old.get_by_role("button", name="保存", exact=True).click()
+
+            row_old.locator(".key-badge", has_text="lift").wait_for(timeout=5000)
+            old_edited = _wait_action_state(
+                base_url,
+                old_id,
+                lambda a: a["key"] == "lift" and a.get("invocation") is not None,
+            )
+            assert old_edited["invocation"] == {
+                "phrases": ["举起来", "抬起来"],
+                "objects": ["机器人"],
+                "start": "看我的",
+            }
+
+            # Phrase conflict shows backend reason inline and does not prompt take_over
+            row_old.locator(".rec-row__more").click()
+            row_old.get_by_role("menuitem", name="设置触发 Key").click()
+            row_old.get_by_label("口令").fill(" 跳 个 舞！ ")
+            row_old.get_by_role("button", name="保存", exact=True).click()
+
+            error_box = row_old.locator(".rec-row__form-error")
+            error_box.wait_for(timeout=5000)
+            assert "新舞蹈" in error_box.inner_text()
+            assert page.get_by_role("alertdialog").count() == 0
+            old_after_conflict = _actions_by_id(base_url)[old_id]
+            assert old_after_conflict["invocation"]["phrases"] == ["举起来", "抬起来"]
+            assert page_errors == []
+        finally:
+            ctx.close()

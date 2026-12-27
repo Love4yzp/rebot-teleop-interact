@@ -1,0 +1,579 @@
+"""Contract v1.6 action invocation + catalog acceptance tests (A70-A76).
+
+All tests run offline with temporary recording directories and mock hardware.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app import build_app
+from backend.storage import ActionLibrary
+from tests.test_showroom import (
+    ADMIN_TOKEN,
+    TRIGGER_TOKEN,
+    _make_cfg,
+    _make_keyed_action,
+    _pose,
+)
+
+
+def _frames(duration: float = 0.12) -> list[dict]:
+    return [
+        {"t": 0.0, "joint_states": _pose()},
+        {"t": duration / 2, "joint_states": _pose(0.05)},
+        {"t": duration, "joint_states": _pose()},
+    ]
+
+
+def _write_raw_action(
+    actions_dir: Path,
+    action_id: str,
+    name: str,
+    *,
+    key: str | None = None,
+    invocation: object = "__missing__",
+    duration: float = 0.12,
+) -> Path:
+    data: dict = {
+        "id": action_id,
+        "name": name,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "default_play_mode": "once",
+        "duration_s": duration,
+        "frames": _frames(duration),
+    }
+    if key is not None:
+        data["key"] = key
+    if invocation != "__missing__":
+        data["invocation"] = invocation
+    path = actions_dir / f"{action_id}.json"
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+VALID_INV = {"phrases": ["跳个舞"], "objects": ["机器人"], "start": "好，看我跳。"}
+
+
+def _library_error(fn):
+    try:
+        fn()
+    except Exception as e:  # noqa: BLE001
+        return e
+    raise AssertionError("expected library error")
+
+
+# ---------------------------------------------------------------------------
+# A70: catalog auth, shape, sorting, ETag/304
+# ---------------------------------------------------------------------------
+
+def test_a70_catalog_auth_shape_and_etag_304(tmp_path: Path):
+    """A70: GET /api/catalog trigger/admin access, 401/403, shape, sorted, ETag/304."""
+    cfg = _make_cfg(
+        tmp_path,
+        admin_token=ADMIN_TOKEN,
+        trigger_token=TRIGGER_TOKEN,
+        require_auth=True,
+    )
+    app = build_app(cfg)
+    lib = ActionLibrary(tmp_path)
+    lift = _make_keyed_action(lib, "举", key="lift", duration=0.12)
+    dance = _make_keyed_action(lib, "跳舞", key="dance", duration=0.3)
+    lib.update(dance.id, invocation=VALID_INV)
+    lib.create(frames=_frames(), name="无 key 动作")
+
+    with TestClient(app) as client:
+        r = client.get("/api/catalog")
+        assert r.status_code == 401 and r.json()["code"] == "UNAUTHORIZED"
+
+        r_trigger = client.get(
+            "/api/catalog", headers={"Authorization": f"Bearer {TRIGGER_TOKEN}"}
+        )
+        assert r_trigger.status_code == 200
+        body = r_trigger.json()
+        assert set(body.keys()) == {"revision", "actions"}
+        assert [a["key"] for a in body["actions"]] == ["dance", "lift"]
+        by_key = {a["key"]: a for a in body["actions"]}
+        assert set(by_key["dance"].keys()) == {"key", "name", "duration_s", "invocation"}
+        assert "id" not in by_key["dance"] and "frames" not in by_key["dance"]
+        assert by_key["dance"]["name"] == "跳舞"
+        assert by_key["dance"]["duration_s"] == pytest.approx(0.3)
+        assert by_key["dance"]["invocation"] == VALID_INV
+        assert by_key["lift"]["invocation"] is None
+
+        # Admin token can also read the catalog
+        r_admin = client.get(
+            "/api/catalog", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"}
+        )
+        assert r_admin.status_code == 200 and r_admin.json() == body
+
+        # Trigger token still cannot use admin routes; POST /api/catalog is not allowed
+        r_actions = client.get(
+            "/api/actions", headers={"Authorization": f"Bearer {TRIGGER_TOKEN}"}
+        )
+        assert r_actions.status_code == 403 and r_actions.json()["code"] == "FORBIDDEN"
+        r_post = client.post(
+            "/api/catalog", headers={"Authorization": f"Bearer {TRIGGER_TOKEN}"}
+        )
+        assert r_post.status_code == 403 and r_post.json()["code"] == "FORBIDDEN"
+
+        etag = r_trigger.headers["etag"]
+        assert etag == f'"{body["revision"]}"'
+
+        r304 = client.get(
+            "/api/catalog",
+            headers={
+                "Authorization": f"Bearer {TRIGGER_TOKEN}",
+                "If-None-Match": etag,
+            },
+        )
+        assert r304.status_code == 304 and r304.content == b""
+
+        r304_weak = client.get(
+            "/api/catalog",
+            headers={
+                "Authorization": f"Bearer {TRIGGER_TOKEN}",
+                "If-None-Match": f"W/{etag}",
+            },
+        )
+        assert r304_weak.status_code == 304
+
+        r_miss = client.get(
+            "/api/catalog",
+            headers={
+                "Authorization": f"Bearer {TRIGGER_TOKEN}",
+                "If-None-Match": '"not-the-revision"',
+            },
+        )
+        assert r_miss.status_code == 200
+        assert r_miss.json() == body
+
+    # unused local alias keeps the fixture action existence explicit
+    assert lift.id and dance.id
+
+
+# ---------------------------------------------------------------------------
+# A71: invocation PATCH validation, trimming, explicit null vs omitted
+# ---------------------------------------------------------------------------
+
+def test_a71_invocation_patch_validation_and_null_semantics(tmp_path: Path):
+    """A71: PATCH validation/trimming, explicit null clears, omitted keeps, pre-key allowed."""
+    cfg = _make_cfg(tmp_path)
+    app = build_app(cfg)
+    lib = ActionLibrary(tmp_path)
+    a1 = _make_keyed_action(lib, "动作一", key=None)
+    a2 = _make_keyed_action(lib, "动作二", key=None)
+
+    with TestClient(app) as client:
+        # Invocation may be set before a key; values are trimmed and echoed.
+        r = client.patch(
+            f"/api/actions/{a1.id}",
+            json={
+                "invocation": {
+                    "phrases": ["  跳个舞  ", "跳舞"],
+                    "objects": [" 机器人 "],
+                    "start": "  好，看我跳。 ",
+                }
+            },
+        )
+        assert r.status_code == 200
+        assert r.json()["invocation"] == {
+            "phrases": ["跳个舞", "跳舞"],
+            "objects": ["机器人"],
+            "start": "好，看我跳。",
+        }
+        assert r.json()["key"] is None
+        stored = lib.get(a1.id)
+        assert stored.invocation == r.json()["invocation"]
+
+        invalid_payloads = [
+            {"bogus": 1},
+            {"invocation": "not-an-object"},
+            {"invocation": {"phrases": ["a"], "objects": [], "start": "x", "extra": 1}},
+            {"invocation": {"phrases": [], "objects": [], "start": "x"}},
+            {"invocation": {"phrases": ["p" + str(i) for i in range(11)], "start": "x"}},
+            {"invocation": {"phrases": [""], "start": "x"}},
+            {"invocation": {"phrases": ["   "], "start": "x"}},
+            {"invocation": {"phrases": ["a" * 33], "start": "x"}},
+            {"invocation": {"phrases": [123], "start": "x"}},
+            {"invocation": {"phrases": ["a\tb"], "start": "x"}},
+            {"invocation": {"phrases": ["a\x00b"], "start": "x"}},
+            {"invocation": {"phrases": ["ok"], "objects": ["o" * 5 for _ in range(21)], "start": "x"}},
+            {"invocation": {"phrases": ["ok"], "objects": ["o" * 33], "start": "x"}},
+            {"invocation": {"phrases": ["ok"], "objects": "nope", "start": "x"}},
+            {"invocation": {"phrases": ["ok"], "objects": [], "start": ""}},
+            {"invocation": {"phrases": ["ok"], "objects": [], "start": "   "}},
+            {"invocation": {"phrases": ["ok"], "objects": [], "start": "s" * 61}},
+            {"invocation": {"phrases": ["ok"], "objects": [], "start": 5}},
+            {"invocation": {"phrases": ["ok"], "objects": [], "start": "a\nb"}},
+            {"invocation": {"phrases": ["ok"], "objects": []}},  # missing start
+            {"take_over": "not-a-bool"},
+        ]
+        for payload in invalid_payloads:
+            rb = client.patch(f"/api/actions/{a2.id}", json=payload)
+            assert rb.status_code == 422, f"payload={payload!r} got {rb.status_code}"
+            body = rb.json()
+            assert "code" in body and "message" in body and "detail" not in body
+        assert lib.get(a2.id).invocation is None
+
+        # Boundary values are accepted
+        boundary_inv = {
+            "phrases": [f"phrase-{i:02d}-" + "x" * 22 for i in range(10)],
+            "objects": [f"obj-{i:02d}-" + "y" * 25 for i in range(20)],
+            "start": "s" * 60,
+        }
+        assert all(len(p) == 32 for p in boundary_inv["phrases"])
+        assert all(len(o) == 32 for o in boundary_inv["objects"])
+        r_bound = client.patch(f"/api/actions/{a2.id}", json={"invocation": boundary_inv})
+        assert r_bound.status_code == 200
+        assert r_bound.json()["invocation"] == boundary_inv
+
+        # Renaming without invocation keeps it
+        r_rename = client.patch(f"/api/actions/{a1.id}", json={"name": "新名字"})
+        assert r_rename.status_code == 200
+        assert r_rename.json()["invocation"]["phrases"] == ["跳个舞", "跳舞"]
+
+        # Explicit null clears; omitted invocation on another field keeps cleared state
+        r_clear = client.patch(f"/api/actions/{a1.id}", json={"invocation": None})
+        assert r_clear.status_code == 200 and r_clear.json()["invocation"] is None
+        assert lib.get(a1.id).invocation is None
+
+
+# ---------------------------------------------------------------------------
+# A72: phrase normalization conflict + concurrency
+# ---------------------------------------------------------------------------
+
+def test_a72_phrase_conflict_normalized_and_concurrent(tmp_path: Path):
+    """A72: Phrase uniqueness ignores case/space/punctuation; concurrent set only one wins."""
+    cfg = _make_cfg(tmp_path)
+    app = build_app(cfg)
+    lib = ActionLibrary(tmp_path)
+    a = lib.create(frames=_frames(), name="原有动作")
+    b = lib.create(frames=_frames(), name="另一动作")
+    lib.update(a.id, key="dance", invocation={"phrases": ["跳个舞！"], "objects": [], "start": "好"})
+
+    with TestClient(app) as client:
+        for dup in (" 跳 个 舞 ", "跳个舞", "跳个舞？"):
+            r = client.patch(
+                f"/api/actions/{b.id}",
+                json={
+                    "key": "lift",
+                    "invocation": {"phrases": [dup], "objects": [], "start": "看我的"},
+                },
+            )
+            assert r.status_code == 409, dup
+            body = r.json()
+            assert body["code"] == "PHRASE_CONFLICT"
+            assert "原有动作" in body["message"]
+            assert "detail" not in body
+        assert lib.get(b.id).key is None and lib.get(b.id).invocation is None
+
+        # Same action may update its own invocation
+        r_self = client.patch(
+            f"/api/actions/{a.id}",
+            json={"invocation": {"phrases": ["跳个舞！"], "objects": [], "start": "新开场"}},
+        )
+        assert r_self.status_code == 200
+
+    # Case-insensitive & punctuation ignored
+    c = lib.create(frames=_frames(), name="Hello 动作")
+    d = lib.create(frames=_frames(), name="Hello 2")
+    lib.update(c.id, invocation={"phrases": ["Hello!"], "objects": [], "start": "hi"})
+    exc = _library_error(
+        lambda: lib.update(d.id, invocation={"phrases": ["  hELLo "], "objects": [], "start": "hi"})
+    )
+    assert getattr(exc, "status_code", None) == 409
+    assert getattr(exc, "code", None) == "PHRASE_CONFLICT"
+
+    # Concurrent identical phrase assignment: exactly one succeeds
+    actors = [lib.create(frames=_frames(), name=f"并发{i}") for i in range(6)]
+    barrier = threading.Barrier(len(actors))
+    outcomes: list[str] = []
+    out_lock = threading.Lock()
+
+    def worker(action_id: str):
+        barrier.wait()
+        try:
+            lib.update(
+                action_id,
+                invocation={"phrases": ["并发口令"], "objects": [], "start": "开始"},
+            )
+            res = "ok"
+        except Exception as e:  # noqa: BLE001
+            res = getattr(e, "code", type(e).__name__)
+        with out_lock:
+            outcomes.append(res)
+
+    threads = [threading.Thread(target=worker, args=(x.id,)) for x in actors]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert outcomes.count("ok") == 1
+    assert outcomes.count("PHRASE_CONFLICT") == len(actors) - 1
+
+
+# ---------------------------------------------------------------------------
+# A73: take_over semantics and failure injection
+# ---------------------------------------------------------------------------
+
+def test_a73_take_over_moves_key_invocation_and_never_duplicates(tmp_path: Path):
+    """A73: take_over moves key/invocation, no duplicate holder, failure leaves zero holders."""
+    lib = ActionLibrary(tmp_path)
+    old = lib.create(frames=_frames(), name="旧动作")
+    new = lib.create(frames=_frames(), name="新动作")
+    lib.update(
+        old.id,
+        key="dance",
+        invocation={"phrases": ["跳个舞"], "objects": ["机器人"], "start": "好，看我跳。"},
+    )
+
+    # Without take_over -> 409, nothing moved
+    exc = _library_error(lambda: lib.update(new.id, key="dance"))
+    assert getattr(exc, "status_code", None) == 409
+    assert getattr(exc, "code", None) == "KEY_CONFLICT"
+
+    # take_over without invocation moves invocation too
+    moved = lib.update(new.id, key="dance", take_over=True)
+    assert moved.key == "dance"
+    assert moved.invocation == {
+        "phrases": ["跳个舞"],
+        "objects": ["机器人"],
+        "start": "好，看我跳。",
+    }
+    reloaded = ActionLibrary(tmp_path)
+    old_after = reloaded.get(old.id)
+    new_after = reloaded.get(new.id)
+    assert old_after.key is None and old_after.invocation is None
+    assert new_after.key == "dance" and new_after.invocation == moved.invocation
+    assert [a.id for a in reloaded.list() if a.key == "dance"] == [new.id]
+
+    # Explicit invocation in the take_over request stays on the new action;
+    # the old action keeps its invocation but loses the key.
+    keep_old = reloaded.create(frames=_frames(), name="保留旧口令")
+    take_new = reloaded.create(frames=_frames(), name="带新口令接管")
+    reloaded.update(
+        keep_old.id,
+        key="lift",
+        invocation={"phrases": ["举起来"], "objects": [], "start": "看我的。"},
+    )
+    explicit = {"phrases": ["新口令"], "objects": ["机器人"], "start": "新开场"}
+    result = reloaded.update(
+        take_new.id, key="lift", invocation=explicit, take_over=True
+    )
+    assert result.key == "lift" and result.invocation == explicit
+    holder_after = reloaded.get(keep_old.id)
+    assert holder_after.key is None
+    assert holder_after.invocation == {
+        "phrases": ["举起来"],
+        "objects": [],
+        "start": "看我的。",
+    }
+    assert [a.id for a in reloaded.list() if a.key == "lift"] == [take_new.id]
+
+    # Failure injection: fail writing the target after the old holder was cleared.
+    fail_old = reloaded.create(frames=_frames(), name="失败旧")
+    fail_new = reloaded.create(frames=_frames(), name="失败新")
+    reloaded.update(
+        fail_old.id,
+        key="wave",
+        invocation={"phrases": ["挥挥手"], "objects": [], "start": "你好"},
+    )
+    target_path = reloaded._path(fail_new.id)
+    orig_write = reloaded._atomic_write
+
+    def failing_write(path: Path, payload: dict) -> None:
+        if path == target_path:
+            raise OSError("injected target write failure")
+        orig_write(path, payload)
+
+    reloaded._atomic_write = failing_write  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        reloaded.update(fail_new.id, key="wave", take_over=True)
+    reloaded._atomic_write = orig_write  # type: ignore[method-assign]
+
+    disk = ActionLibrary(tmp_path)
+    holders = [a.id for a in disk.list() if a.key == "wave"]
+    assert len(holders) <= 1
+    assert holders == []
+    disk_old = disk.get(fail_old.id)
+    disk_new = disk.get(fail_new.id)
+    assert disk_old.key is None and disk_new.key is None
+    assert disk_new.invocation is None
+    # Cache reflects the persisted partial state (no stale "wave" holder)
+    assert all(a["key"] != "wave" for a in reloaded.catalog()["actions"])
+
+    # Failure on the first write leaves the old holder intact (still only one holder)
+    ok_old = disk.create(frames=_frames(), name="首写旧")
+    ok_new = disk.create(frames=_frames(), name="首写新")
+    disk.update(ok_old.id, key="hop")
+    old_path = disk._path(ok_old.id)
+    orig_write2 = disk._atomic_write
+
+    def failing_first(path: Path, payload: dict) -> None:
+        if path == old_path:
+            raise OSError("injected holder write failure")
+        orig_write2(path, payload)
+
+    disk._atomic_write = failing_first  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        disk.update(ok_new.id, key="hop", take_over=True)
+    disk._atomic_write = orig_write2  # type: ignore[method-assign]
+    disk2 = ActionLibrary(tmp_path)
+    holders2 = [a.id for a in disk2.list() if a.key == "hop"]
+    assert holders2 == [ok_old.id]
+
+
+# ---------------------------------------------------------------------------
+# A74: catalog cache avoids reparsing; external add/delete/update; revision rules
+# ---------------------------------------------------------------------------
+
+def test_a74_catalog_cache_reparse_and_revision_rules(tmp_path: Path):
+    """A74: Unchanged files are not reparsed; external changes refresh; revision rules."""
+    cfg = _make_cfg(tmp_path)
+    app = build_app(cfg)
+    lib = ActionLibrary(tmp_path)
+    actions_dir = tmp_path / "actions"
+
+    p1 = _write_raw_action(actions_dir, "a1", "A", key="dance")
+    p2 = _write_raw_action(actions_dir, "a2", "B", key="lift", invocation=VALID_INV)
+
+    reads: list[str] = []
+    orig_read = lib._read
+
+    def counting_read(path: Path):
+        reads.append(path.name)
+        return orig_read(path)
+
+    lib._read = counting_read  # type: ignore[method-assign]
+
+    c1 = lib.catalog()
+    assert sorted(reads) == ["a1.json", "a2.json"]
+    c2 = lib.catalog()
+    c3 = lib.catalog()
+    assert len(reads) == 2  # unchanged requests reparse nothing
+    assert c1 == c2 == c3
+    rev1 = c1["revision"]
+
+    # External modification (like an importer writing a file) refreshes only that file
+    _write_raw_action(actions_dir, "a1", "A-renamed", key="dance", duration=0.2)
+    st = p1.stat()
+    os.utime(p1, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    c4 = lib.catalog()
+    assert reads.count("a1.json") == 2
+    assert reads.count("a2.json") == 1
+    assert c4["revision"] != rev1
+    by_key = {a["key"]: a for a in c4["actions"]}
+    assert by_key["dance"]["name"] == "A-renamed"
+    rev2 = c4["revision"]
+
+    # External add
+    p3 = _write_raw_action(actions_dir, "a3", "C", key="wave", invocation=VALID_INV)
+    c5 = lib.catalog()
+    assert reads.count("a3.json") == 1
+    assert [a["key"] for a in c5["actions"]] == ["dance", "lift", "wave"]
+    rev3 = c5["revision"]
+    assert rev3 != rev2
+
+    # External delete
+    p2.unlink()
+    p3.unlink()
+    c6 = lib.catalog()
+    assert [a["key"] for a in c6["actions"]] == ["dance"]
+    rev4 = c6["revision"]
+    assert rev4 != rev3
+
+    # Restart keeps the same revision; pure reads keep it stable
+    restarted = ActionLibrary(tmp_path)
+    assert restarted.catalog()["revision"] == rev4
+    assert restarted.catalog()["revision"] == rev4
+
+    with TestClient(app) as client:
+        r0 = client.get("/api/catalog")
+        assert r0.status_code == 200
+        rev = r0.json()["revision"]
+        assert rev == rev4
+
+        def assert_rev_changes() -> str:
+            nonlocal rev
+            r = client.get("/api/catalog")
+            assert r.status_code == 200
+            new_rev = r.json()["revision"]
+            assert new_rev != rev
+            rev = new_rev
+            return new_rev
+
+        # Rename keyed action
+        assert client.patch(f"/api/actions/a1", json={"name": "D"}).status_code == 200
+        assert_rev_changes()
+        # Change key
+        assert client.patch(f"/api/actions/a1", json={"key": "dance2"}).status_code == 200
+        assert_rev_changes()
+        # Change invocation
+        assert client.patch(f"/api/actions/a1", json={"invocation": VALID_INV}).status_code == 200
+        assert_rev_changes()
+        # Delete action
+        assert client.delete("/api/actions/a1").status_code == 200
+        assert_rev_changes()
+        assert client.get("/api/catalog").json()["actions"] == []
+
+    # Suppress unused warnings
+    assert p3 is not None and c1 is not None
+
+
+# ---------------------------------------------------------------------------
+# A75: legacy files and corrupted invocation read as null
+# ---------------------------------------------------------------------------
+
+def test_a75_legacy_and_corrupted_invocation_read_as_null(tmp_path: Path, caplog):
+    """A75: Old files without invocation and damaged invocation load as null and remain usable."""
+    cfg = _make_cfg(tmp_path)
+    app = build_app(cfg)
+    lib = ActionLibrary(tmp_path)
+    actions_dir = tmp_path / "actions"
+    _write_raw_action(actions_dir, "legacy1", "老动作", key="legacy")
+    _write_raw_action(actions_dir, "bad1", "坏字段1", key="bad1", invocation="oops")
+    _write_raw_action(actions_dir, "bad2", "坏字段2", key="bad2", invocation={"phrases": []})
+    _write_raw_action(
+        actions_dir,
+        "bad3",
+        "坏字段3",
+        key="bad3",
+        invocation={"phrases": ["x"], "objects": [], "start": "y", "extra": 1},
+    )
+
+    with caplog.at_level("WARNING"):
+        loaded = lib.get("legacy1")
+        assert loaded.invocation is None
+        assert loaded.key == "legacy"
+        assert len(loaded.frames) == 3
+        for bad_id in ("bad1", "bad2", "bad3"):
+            act = lib.get(bad_id)
+            assert act.invocation is None
+            assert act.key == bad_id
+            assert len(act.frames) == 3
+    assert sum("Invalid invocation" in rec.getMessage() for rec in caplog.records) >= 3
+
+    with TestClient(app) as client:
+        r_actions = client.get("/api/actions")
+        assert r_actions.status_code == 200
+        metas = {m["id"]: m for m in r_actions.json()}
+        assert set(metas) == {"legacy1", "bad1", "bad2", "bad3"}
+        assert all(m["invocation"] is None for m in metas.values())
+
+        r_catalog = client.get("/api/catalog")
+        assert r_catalog.status_code == 200
+        catalog = {a["key"]: a for a in r_catalog.json()["actions"]}
+        assert set(catalog) == {"legacy", "bad1", "bad2", "bad3"}
+        assert catalog["legacy"]["invocation"] is None
+        assert catalog["bad1"]["invocation"] is None
+
+    # find_by_key still resolves the legacy action for trigger playback
+    found = lib.find_by_key("legacy")
+    assert found is not None and found.id == "legacy1" and found.invocation is None

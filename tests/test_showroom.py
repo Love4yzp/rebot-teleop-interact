@@ -200,7 +200,7 @@ async def _raw_asgi_http(
 # ---------------------------------------------------------------------------
 
 def test_a01_route_enumeration_auth_matrix(tmp_path: Path):
-    """A01: Enumerate app.routes; every non-public route requires auth and only 4 allow trigger token."""
+    """A01: Enumerate app.routes; every non-public route requires auth and only 5 allow trigger token."""
     expected_public = {
         ("GET", "/api/health"),
         ("POST", "/api/auth/login"),
@@ -212,6 +212,7 @@ def test_a01_route_enumeration_auth_matrix(tmp_path: Path):
         ("GET", "/api/runs/{run_id}"),
         ("POST", "/api/actions/stop"),
         ("GET", "/api/state"),
+        ("GET", "/api/catalog"),
     }
     expected_admin = {
         ("GET", "/api/actions"),

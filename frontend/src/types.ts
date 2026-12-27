@@ -55,10 +55,17 @@ export interface AuthStatus {
   authenticated: boolean;
 }
 
+export interface ActionInvocation {
+  phrases: string[];
+  objects: string[];
+  start: string;
+}
+
 export interface ActionMeta {
   id: string;
   name: string;
   key?: string | null;
+  invocation?: ActionInvocation | null;
   created_at: string;
   updated_at: string;
   default_play_mode: PlayMode;

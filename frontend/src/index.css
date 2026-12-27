@@ -1984,6 +1984,55 @@ input {
   .rec-row__key-edit {
     margin-top: 4px;
   }
+  .rec-row__setup-form {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 8px;
+    margin-top: 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  .rec-row__field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .rec-row__field-label {
+    font-size: 10px;
+    color: var(--text-dim);
+    letter-spacing: 0.02em;
+  }
+  .rec-row__setup-input {
+    background: var(--bg);
+    border: 1px solid var(--border-hover);
+    border-radius: 4px;
+    outline: none;
+    color: var(--text);
+    padding: 5px 8px;
+    font-size: 12px;
+    width: 100%;
+    font-family: inherit;
+  }
+  .rec-row__setup-input:focus {
+    border-color: var(--accent-standby);
+  }
+  .rec-row__setup-form textarea.rec-row__setup-input {
+    resize: vertical;
+    min-height: 48px;
+    line-height: 1.4;
+  }
+  .rec-row__form-error {
+    font-size: 11px;
+    color: #fca5a5;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+  .rec-row__form-actions {
+    display: flex;
+    gap: 6px;
+  }
   .foot-bar__logout {
     font-size: 11px;
     color: var(--text-dim);

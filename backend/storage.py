@@ -9,28 +9,56 @@ Layout:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
+import unicodedata
 import uuid
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .models import ACTION_KEY_RE, Action, PlayMode, SettingsState
+from pydantic import ValidationError
+
+from .models import ACTION_KEY_RE, Action, Invocation, PlayMode, SettingsState
 
 log = logging.getLogger(__name__)
 
 _UNSET = object()
 
 
-class ActionKeyError(Exception):
-    """Raised when an action key has an invalid format or conflicts with another action."""
+class ActionLibraryError(Exception):
+    """Base for validation/conflict errors surfaced to the HTTP layer."""
 
     def __init__(self, status_code: int, code: str, message: str):
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+
+
+class ActionKeyError(ActionLibraryError):
+    """Raised when an action key has an invalid format or conflicts with another action."""
+
+
+def normalize_phrase(text: str) -> str:
+    """Fold case and strip whitespace/punctuation/control chars for phrase uniqueness."""
+    folded = text.casefold()
+    return "".join(
+        ch
+        for ch in folded
+        if not ch.isspace() and unicodedata.category(ch)[0] not in ("P", "Z", "C")
+    )
+
+
+def validate_invocation(raw: object) -> dict | None:
+    if raw is None:
+        return None
+    try:
+        return Invocation.model_validate(raw).model_dump()
+    except ValidationError as e:
+        raise ActionLibraryError(422, "INVALID_INVOCATION", "invocation 字段无效") from e
 
 
 def validate_action_key(key: str | None) -> str | None:
@@ -58,6 +86,8 @@ class ActionLibrary:
         self.actions_dir.mkdir(parents=True, exist_ok=True)
         self.settings_path = self.root / "settings.json"
         self._lock = threading.RLock()
+        # path -> ((mtime_ns, size), catalog entry or None)
+        self._catalog_cache: dict[Path, tuple[tuple[int, int], dict | None]] = {}
 
     # ------------------------------------------------------------------
     # Disk I/O
@@ -76,6 +106,14 @@ class ActionLibrary:
             data = json.load(f)
         raw_key = data.get("key")
         key = raw_key if isinstance(raw_key, str) and raw_key else None
+        invocation: dict | None = None
+        raw_invocation = data.get("invocation")
+        if raw_invocation is not None:
+            try:
+                invocation = Invocation.model_validate(raw_invocation).model_dump()
+            except Exception as e:  # noqa: BLE001
+                log.warning("Invalid invocation in %s, treating as null: %s", path, e)
+                invocation = None
         return Action(
             id=data["id"],
             name=data.get("name", data["id"]),
@@ -85,7 +123,106 @@ class ActionLibrary:
             duration_s=float(data.get("duration_s", 0.0)),
             frames=data.get("frames", []),
             key=key,
+            invocation=invocation,
         )
+
+    def _catalog_entry(self, action: Action) -> dict | None:
+        if not action.key:
+            return None
+        inv = action.invocation
+        invocation = None
+        if isinstance(inv, dict):
+            invocation = {
+                "phrases": list(inv.get("phrases", [])),
+                "objects": list(inv.get("objects", [])),
+                "start": inv.get("start", ""),
+            }
+        return {
+            "key": action.key,
+            "name": action.name,
+            "duration_s": action.duration_s,
+            "invocation": invocation,
+        }
+
+    def _refresh_catalog_cache(self, path: Path, action: Action) -> None:
+        try:
+            st = path.stat()
+        except OSError:
+            self._catalog_cache.pop(path, None)
+            return
+        self._catalog_cache[path] = (
+            (st.st_mtime_ns, st.st_size),
+            self._catalog_entry(action),
+        )
+
+    def catalog(self) -> dict:
+        """Return catalog payload for contract §10.2, parsing only changed files."""
+        with self._lock:
+            entries: list[tuple[str, str, dict]] = []
+            seen: set[Path] = set()
+            for path in sorted(self.actions_dir.glob("*.json")):
+                if path.name.endswith(".json.tmp"):
+                    continue
+                seen.add(path)
+                try:
+                    st = path.stat()
+                except FileNotFoundError:
+                    self._catalog_cache.pop(path, None)
+                    continue
+                sig = (st.st_mtime_ns, st.st_size)
+                cached = self._catalog_cache.get(path)
+                if cached is not None and cached[0] == sig:
+                    entry = cached[1]
+                else:
+                    try:
+                        entry = self._catalog_entry(self._read(path))
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("Failed to load %s: %s", path, e)
+                        entry = None
+                    self._catalog_cache[path] = (sig, entry)
+                if entry is not None:
+                    entries.append((entry["key"], path.name, entry))
+            for path in list(self._catalog_cache):
+                if path not in seen:
+                    self._catalog_cache.pop(path, None)
+            entries.sort(key=lambda item: (item[0], item[1]))
+            actions = [item[2] for item in entries]
+            digest = hashlib.sha256(
+                json.dumps(
+                    actions,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+            return {"revision": digest, "actions": actions}
+
+    def _validate_no_phrase_conflict(
+        self,
+        action_id: str,
+        invocation: dict | None,
+        ignore_ids: set[str] | None = None,
+    ) -> None:
+        if not invocation:
+            return
+        ignore = set(ignore_ids or ())
+        own: dict[str, str] = {}
+        for phrase in invocation.get("phrases", []):
+            own.setdefault(normalize_phrase(phrase), phrase)
+        if not own:
+            return
+        for other in self.list():
+            if other.id == action_id or other.id in ignore:
+                continue
+            other_inv = other.invocation or {}
+            for phrase in other_inv.get("phrases", []):
+                norm = normalize_phrase(phrase)
+                if norm in own:
+                    raise ActionLibraryError(
+                        409,
+                        "PHRASE_CONFLICT",
+                        f"口令「{own[norm]}」已被「{other.name}」使用",
+                    )
 
     # ------------------------------------------------------------------
     # CRUD
@@ -148,7 +285,9 @@ class ActionLibrary:
                 duration_s=duration,
                 frames=frames,
             )
-            self._atomic_write(self._path(action_id), action.full_dict())
+            path = self._path(action_id)
+            self._atomic_write(path, action.full_dict())
+            self._refresh_catalog_cache(path, action)
             log.info(
                 "Created action %s (%s, %d frames, %.2fs)",
                 action.id, action.name, len(frames), duration,
@@ -161,26 +300,79 @@ class ActionLibrary:
         name: str | None = None,
         default_play_mode: PlayMode | None = None,
         key: str | None | object = _UNSET,
+        invocation: dict | None | object = _UNSET,
+        take_over: bool = False,
     ) -> Action:
         with self._lock:
-            action = self._read(self._path(action_id))
+            path = self._path(action_id)
+            action = self._read(path)
             if key is not _UNSET:
-                validated = validate_action_key(key)  # type: ignore[arg-type]
-                if validated is not None:
-                    for other in self.list():
-                        if other.id != action_id and other.key == validated:
-                            raise ActionKeyError(
-                                409,
-                                "KEY_CONFLICT",
-                                f"动作 key '{validated}' 已被「{other.name}」使用",
-                            )
-                action.key = validated
+                validated_key = validate_action_key(key)  # type: ignore[arg-type]
+            else:
+                validated_key = _UNSET
+            if invocation is not _UNSET:
+                validated_invocation = validate_invocation(invocation)
+            else:
+                validated_invocation = _UNSET
+
+            holders: list[Action] = []
+            if validated_key is not _UNSET and validated_key is not None:
+                for other in self.list():
+                    if other.id != action_id and other.key == validated_key:
+                        holders.append(other)
+                if holders and not take_over:
+                    other = holders[0]
+                    raise ActionKeyError(
+                        409,
+                        "KEY_CONFLICT",
+                        f"动作 key '{validated_key}' 已被「{other.name}」使用",
+                    )
+
+            holder = holders[0] if (holders and take_over) else None
+            move_invocation = (
+                holder is not None
+                and validated_invocation is _UNSET
+                and holder.invocation is not None
+            )
+            target_invocation = action.invocation
+            if validated_invocation is not _UNSET:
+                target_invocation = validated_invocation  # type: ignore[assignment]
+            elif move_invocation and holder is not None:
+                target_invocation = holder.invocation
+
+            if validated_invocation is not _UNSET or move_invocation:
+                ignore_ids = {holder.id} if (move_invocation and holder is not None) else set()
+                self._validate_no_phrase_conflict(
+                    action_id, target_invocation, ignore_ids=ignore_ids
+                )
+
+            if validated_key is not _UNSET:
+                action.key = validated_key  # type: ignore[assignment]
+            action.invocation = target_invocation
             if name is not None:
                 action.name = name
             if default_play_mode is not None:
                 action.default_play_mode = default_play_mode
-            action.updated_at = _now_iso()
-            self._atomic_write(self._path(action_id), action.full_dict())
+            now = _now_iso()
+            action.updated_at = now
+
+            holder_updates: list[Action] = []
+            for h in holders:
+                new_inv = h.invocation
+                if h.id == holder.id and move_invocation:
+                    new_inv = None
+                holder_updates.append(
+                    replace(h, key=None, invocation=new_inv, updated_at=now)
+                )
+
+            # Validation is complete. Clear the old holder(s) first so the key is
+            # never held by two actions at once; a failure may leave it unheld.
+            for h_new in holder_updates:
+                h_path = self._path(h_new.id)
+                self._atomic_write(h_path, h_new.full_dict())
+                self._refresh_catalog_cache(h_path, h_new)
+            self._atomic_write(path, action.full_dict())
+            self._refresh_catalog_cache(path, action)
             return action
 
     def delete(self, action_id: str) -> None:
@@ -188,6 +380,7 @@ class ActionLibrary:
             path = self._path(action_id)
             if path.exists():
                 path.unlink()
+                self._catalog_cache.pop(path, None)
                 log.info("Deleted action %s", action_id)
             settings = self.get_settings()
             if action_id in settings.auto_play_action_ids:

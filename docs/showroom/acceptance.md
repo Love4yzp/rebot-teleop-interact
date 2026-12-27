@@ -5,7 +5,7 @@
 ## A. arm
 
 **鉴权**
-- A01 枚举 `app.routes`：每条非公开路由在无凭据时 401；trigger token 只有 4 条能过，其余 403。新增路由忘记归类时此用例须失败。
+- A01 枚举 `app.routes`：每条非公开路由在无凭据时 401；trigger token 只有 5 条能过，其余 403。新增路由忘记归类时此用例须失败。
 - A02 `/ws` 无凭据被拒；有效 Cookie 或 admin Bearer 可连。
 - A03 四种 token 组合与相等 token、空白 token、`REBOT_REQUIRE_AUTH=1` 缺 admin。
 - A04 Cookie 不含 token 原文；篡改、过期、换 token 后失效；登出清除。

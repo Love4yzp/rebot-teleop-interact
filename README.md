@@ -100,7 +100,7 @@ FastAPI (backend/app.py)
 | `REBOT_EXTERNAL_MODES_FILE` | `<recordings>/external_modes.json` | 可选，声明式外挂模式配置文件路径（文件不存在时自动忽略） |
 | `REBOT_RECORDINGS_DIR` | `./recordings` | 动作库与设置文件存储目录 |
 | `REBOT_MOCK` | `0` | 设为 `1` 启动纯内存模拟硬件，用于 macOS 与前端联调 |
-| `REBOT_TRIGGER_TOKEN` | 空 | 可选，仅允许调用 4 条触发路由（`POST /api/trigger`、`GET /api/runs/{run_id}`、`POST /api/actions/stop`、`GET /api/state`） |
+| `REBOT_TRIGGER_TOKEN` | 空 | 可选，仅允许调用 5 条触发路由（`POST /api/trigger`、`GET /api/runs/{run_id}`、`POST /api/actions/stop`、`GET /api/state`、`GET /api/catalog`） |
 | `REBOT_ADMIN_TOKEN` | 空 | 可选，管理端全部路由与 `/ws` 鉴权令牌（不得与 trigger token 相等） |
 | `REBOT_REQUIRE_AUTH` | `0` | 设为 `1` 时缺失 `REBOT_ADMIN_TOKEN` 将拒绝启动（展厅部署必设） |
 | `REBOT_ALLOWED_ORIGINS` | 空 | 可选，逗号分隔，Cookie 鉴权额外允许的 Origin 列表 |
@@ -143,6 +143,21 @@ docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-com
 
 ```bash
 docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.showroom.yml up -d --build
+```
+
+### 新增动作（无需改配置或重启）
+
+1. 在网页录制新动作，或把兼容格式的动作 JSON 放进 `recordings/actions/`（外部导入/删除的文件也会被目录自动发现）。
+2. 在动作卡片「更多 → 设置触发 Key」中一次填写：触发 Key、口令（每行一条，1–10 条）、可选对象词（每行一条）和开场白，点击保存。没有触发 Key 的动作不会出现在目录里。
+3. 若 Key 已被其它动作占用，页面会显示占用者并请求确认；确认后以 `take_over` 接管该 Key（本次未修改口令时，旧动作的口令与开场白一并移到当前动作）。
+4. 保存后 `GET /api/catalog` 立即更新（`revision` 变化，带 `ETag`），director 等程序按各自轮询周期自动获取。
+
+查看当前目录（`GET /api/catalog`，触发令牌或管理员令牌均可读取）：
+
+```bash
+curl -sS \
+  -H "Authorization: Bearer <TRIGGER_TOKEN>" \
+  "http://<ARM_HOST>:5000/api/catalog"
 ```
 
 ## 数据与存储

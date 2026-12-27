@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, ApiError, type ActionPatchPayload } from "../api";
 import type { ActionMeta, PlayMode } from "../types";
 import { useConfirm } from "./ConfirmDialog";
 import { LoopIcon, MoreIcon, PlayIcon } from "./Icons";
@@ -26,6 +26,13 @@ interface Props {
   onChange?: () => void;
   /** Called after a successful play start (e.g., to close the picker). */
   onPlayed?: () => void;
+}
+
+function parseLines(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
 }
 
 export function fmtDur(s: number): string {
@@ -71,8 +78,17 @@ export function RecordingRow({
   const confirm = useConfirm();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(action.name);
-  const [editingKey, setEditingKey] = useState(false);
+  const [editingSetup, setEditingSetup] = useState(false);
   const [keyDraft, setKeyDraft] = useState(action.key ?? "");
+  const [phrasesDraft, setPhrasesDraft] = useState(
+    (action.invocation?.phrases ?? []).join("\n"),
+  );
+  const [objectsDraft, setObjectsDraft] = useState(
+    (action.invocation?.objects ?? []).join("\n"),
+  );
+  const [startDraft, setStartDraft] = useState(action.invocation?.start ?? "");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [savingSetup, setSavingSetup] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const keyInputRef = useRef<HTMLInputElement>(null);
@@ -80,11 +96,16 @@ export function RecordingRow({
 
   useEffect(() => {
     setEditing(false);
-    setEditingKey(false);
+    setEditingSetup(false);
     setMenuOpen(false);
+    setFormError(null);
+    setSavingSetup(false);
     setDraft(action.name);
     setKeyDraft(action.key ?? "");
-  }, [action.id, action.name, action.key]);
+    setPhrasesDraft((action.invocation?.phrases ?? []).join("\n"));
+    setObjectsDraft((action.invocation?.objects ?? []).join("\n"));
+    setStartDraft(action.invocation?.start ?? "");
+  }, [action.id, action.name, action.key, action.invocation]);
 
   useEffect(() => {
     if (editing) {
@@ -94,11 +115,11 @@ export function RecordingRow({
   }, [editing]);
 
   useEffect(() => {
-    if (editingKey) {
+    if (editingSetup) {
       keyInputRef.current?.focus();
       keyInputRef.current?.select();
     }
-  }, [editingKey]);
+  }, [editingSetup]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -136,23 +157,107 @@ export function RecordingRow({
     setEditing(false);
   }
 
-  async function commitKey() {
-    const trimmed = keyDraft.trim();
-    const nextKey = trimmed === "" ? null : trimmed;
-    if (nextKey === (action.key ?? null)) {
-      setKeyDraft(action.key ?? "");
-      setEditingKey(false);
+  function openSetup() {
+    setFormError(null);
+    setKeyDraft(action.key ?? "");
+    setPhrasesDraft((action.invocation?.phrases ?? []).join("\n"));
+    setObjectsDraft((action.invocation?.objects ?? []).join("\n"));
+    setStartDraft(action.invocation?.start ?? "");
+    setMenuOpen(false);
+    setEditingSetup(true);
+  }
+
+  function closeSetup() {
+    setEditingSetup(false);
+    setFormError(null);
+  }
+
+  function buildSetupPatch(): ActionPatchPayload {
+    const patch: ActionPatchPayload = {};
+    const trimmedKey = keyDraft.trim();
+    const nextKey = trimmedKey === "" ? null : trimmedKey;
+    if (nextKey !== (action.key ?? null)) {
+      patch.key = nextKey;
+    }
+
+    const current = action.invocation ?? null;
+    const phrases = parseLines(phrasesDraft);
+    const objects = parseLines(objectsDraft);
+    const start = startDraft.trim();
+    const invocationChanged =
+      JSON.stringify(phrases) !== JSON.stringify(current?.phrases ?? []) ||
+      JSON.stringify(objects) !== JSON.stringify(current?.objects ?? []) ||
+      start !== (current?.start ?? "");
+    if (invocationChanged) {
+      if (phrases.length === 0 && objects.length === 0 && start === "") {
+        patch.invocation = null;
+      } else {
+        patch.invocation = { phrases, objects, start };
+      }
+    }
+    return patch;
+  }
+
+  async function saveSetup() {
+    if (savingSetup) return;
+    const patch = buildSetupPatch();
+    if (Object.keys(patch).length === 0) {
+      closeSetup();
       return;
     }
+    const nextKey = patch.key !== undefined ? patch.key : action.key;
+    setSavingSetup(true);
+    setFormError(null);
     try {
-      await api.setActionKey(action.id, nextKey);
-      toast.push("ok", nextKey ? `已设置触发 key「${nextKey}」` : "已清除触发 key");
+      await api.updateAction(action.id, patch);
+      const touchedInvocation = "invocation" in patch;
+      const messageParts: string[] = [];
+      if (patch.key !== undefined) {
+        messageParts.push(nextKey ? `触发 key「${nextKey}」` : "清除触发 key");
+      }
+      if (touchedInvocation) {
+        messageParts.push(patch.invocation ? "口令与开场白" : "清除口令与开场白");
+      }
+      toast.push("ok", `已保存${messageParts.length ? "：" + messageParts.join("、") : ""}`);
+      setSavingSetup(false);
+      closeSetup();
       onChange?.();
     } catch (e) {
-      setKeyDraft(action.key ?? "");
-      toast.push("err", `设置 key 失败：${e instanceof Error ? e.message : String(e)}`);
+      const message = e instanceof Error ? e.message : String(e);
+      setFormError(message);
+      if (e instanceof ApiError && e.code === "KEY_CONFLICT") {
+        setSavingSetup(false);
+        const confirmed = await confirm({
+          title: "触发 Key 已被占用",
+          description: `${message}。确认从原动作接管这个 Key 吗？接管后原动作会失去该 Key${
+            "invocation" in patch ? "" : "及其口令与开场白"
+          }。`,
+          confirmLabel: "确认接管",
+          danger: true,
+        });
+        if (confirmed) {
+          setSavingSetup(true);
+          try {
+            await api.updateAction(action.id, { ...patch, take_over: true });
+            toast.push("ok", `已接管触发 Key「${nextKey ?? ""}」`);
+            setSavingSetup(false);
+            closeSetup();
+            onChange?.();
+          } catch (retryErr) {
+            const retryMessage =
+              retryErr instanceof Error ? retryErr.message : String(retryErr);
+            setFormError(retryMessage);
+            toast.push("err", `接管失败：${retryMessage}`);
+            setSavingSetup(false);
+          }
+        } else {
+          toast.push("err", message);
+        }
+        return;
+      }
+      toast.push("err", `保存失败：${message}`);
+      setSavingSetup(false);
     }
-    setEditingKey(false);
   }
 
   async function handlePlay(mode: PlayMode) {
@@ -235,27 +340,94 @@ export function RecordingRow({
             {isAutoPlay && <span className="auto-badge">开机自播</span>}
           </div>
         )}
-        {editingKey && (
-          <div className="rec-row__key-edit">
-            <input
-              ref={keyInputRef}
-              className="rec-row__name-input mono"
-              placeholder="如 dance（留空清除）"
-              value={keyDraft}
-              onChange={(e) => setKeyDraft(e.target.value)}
-              onBlur={() => void commitKey()}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void commitKey();
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  setKeyDraft(action.key ?? "");
-                  setEditingKey(false);
-                }
-              }}
-              aria-label="触发 Key"
-            />
+        {editingSetup && (
+          <div
+            className="rec-row__key-edit rec-row__setup-form"
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !savingSetup) {
+                e.preventDefault();
+                closeSetup();
+              }
+            }}
+          >
+            <label className="rec-row__field">
+              <span className="rec-row__field-label">触发 Key</span>
+              <input
+                ref={keyInputRef}
+                className="rec-row__setup-input mono"
+                placeholder="如 dance（留空清除）"
+                value={keyDraft}
+                onChange={(e) => setKeyDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void saveSetup();
+                  }
+                }}
+                aria-label="触发 Key"
+              />
+            </label>
+            <label className="rec-row__field">
+              <span className="rec-row__field-label">口令（每行一条，1–10 条）</span>
+              <textarea
+                className="rec-row__setup-input"
+                placeholder={"如：\n跳个舞\n跳舞"}
+                rows={2}
+                value={phrasesDraft}
+                onChange={(e) => setPhrasesDraft(e.target.value)}
+                aria-label="口令"
+              />
+            </label>
+            <label className="rec-row__field">
+              <span className="rec-row__field-label">对象词（可选，每行一条）</span>
+              <textarea
+                className="rec-row__setup-input"
+                placeholder="可选，如：机器人"
+                rows={2}
+                value={objectsDraft}
+                onChange={(e) => setObjectsDraft(e.target.value)}
+                aria-label="对象词"
+              />
+            </label>
+            <label className="rec-row__field">
+              <span className="rec-row__field-label">开场白</span>
+              <input
+                className="rec-row__setup-input"
+                placeholder="如 好，看我跳。"
+                value={startDraft}
+                onChange={(e) => setStartDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void saveSetup();
+                  }
+                }}
+                aria-label="开场白"
+              />
+            </label>
+            {formError && (
+              <div className="rec-row__form-error" role="alert">
+                {formError}
+              </div>
+            )}
+            <div className="rec-row__form-actions">
+              <button
+                type="button"
+                className="btn btn--primary btn--sm"
+                disabled={savingSetup}
+                onClick={() => void saveSetup()}
+              >
+                保存
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                disabled={savingSetup}
+                onClick={closeSetup}
+              >
+                取消
+              </button>
+            </div>
           </div>
         )}
         <div className="rec-row__meta">
@@ -317,10 +489,7 @@ export function RecordingRow({
                 role="menuitem"
                 className="row-menu__item"
                 disabled={editDisabled}
-                onClick={() => {
-                  setMenuOpen(false);
-                  setEditingKey(true);
-                }}
+                onClick={openSetup}
               >
                 设置触发 Key
               </button>

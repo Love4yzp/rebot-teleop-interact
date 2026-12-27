@@ -3,7 +3,7 @@
 Implements showroom contract §2:
 - Default-deny on all /api/*, /ws, /docs, /redoc, /openapi.json routes.
 - Only GET /api/health, exact /api/auth/* routes, and static files are public.
-- Trigger token permits ONLY the 4 exact trigger routes (method + clean path).
+- Trigger token permits ONLY the 5 trigger routes (4 exact + /api/runs/{run_id}).
 - Admin token permits all routes and WebSocket.
 - Browser sessions use HMAC-derived HttpOnly; SameSite=Strict cookies (never raw token).
 - Cookie-authenticated write requests and /ws enforce exact Origin == Host (or allowlist).
@@ -40,6 +40,7 @@ _TRIGGER_EXACT: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/api/trigger"),
     ("POST", "/api/actions/stop"),
     ("GET", "/api/state"),
+    ("GET", "/api/catalog"),
 })
 _SAFE_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 _PROTECTED_PREFIXES: tuple[str, ...] = ("/api", "/ws", "/docs", "/redoc")

@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -37,6 +38,7 @@ from .models import (
     ActionPatch,
     AuthLoginRequest,
     AuthStatusResponse,
+    CatalogResponse,
     ExternalModeActionResponse,
     ExternalModeStatus,
     ExternalModeStopRequest,
@@ -54,7 +56,7 @@ from .models import (
     TriggerRequest,
     TriggerResponse,
 )
-from .storage import ActionKeyError, ActionLibrary
+from .storage import ActionLibrary, ActionLibraryError
 
 log = logging.getLogger(__name__)
 
@@ -150,6 +152,16 @@ def build_app(cfg: Config | None = None) -> FastAPI:
                 status_code=422,
                 content={"code": "INVALID_REQUEST", "message": "触发请求参数无效"},
             )
+        if request.method == "PATCH" and re.fullmatch(r"/api/actions/[^/]+", request.url.path):
+            if any("invocation" in str(err.get("loc", ())) for err in exc.errors()):
+                return JSONResponse(
+                    status_code=422,
+                    content={"code": "INVALID_INVOCATION", "message": "invocation 字段无效"},
+                )
+            return JSONResponse(
+                status_code=422,
+                content={"code": "INVALID_REQUEST", "message": "动作参数无效"},
+            )
         return await request_validation_exception_handler(request, exc)
 
     if auth_cfg.allowed_origins:
@@ -230,6 +242,22 @@ def build_app(cfg: Config | None = None) -> FastAPI:
                 content={"code": "UNKNOWN_RUN", "message": f"未找到运行记录: {run_id}"},
             )
         return RunStatusResponse(**run)
+
+    @app.get("/api/catalog", response_model=CatalogResponse)
+    async def get_catalog(request: Request, response: Response):
+        payload = await run_in_threadpool(library.catalog)
+        revision = payload["revision"]
+        etag = f'"{revision}"'
+        if_none_match = request.headers.get("if-none-match")
+        if if_none_match:
+            for token in if_none_match.split(","):
+                candidate = token.strip()
+                if candidate.startswith("W/"):
+                    candidate = candidate[2:].strip()
+                if candidate == "*" or candidate == etag:
+                    return Response(status_code=304, headers={"ETag": etag})
+        response.headers["ETag"] = etag
+        return payload
 
     # ----------------------------------------------------------------------
     # REST routes
@@ -469,9 +497,15 @@ def build_app(cfg: Config | None = None) -> FastAPI:
         }
         if "key" in body.model_fields_set:
             kwargs["key"] = body.key
+        if "invocation" in body.model_fields_set:
+            kwargs["invocation"] = (
+                body.invocation.model_dump() if body.invocation is not None else None
+            )
+        if "take_over" in body.model_fields_set:
+            kwargs["take_over"] = bool(body.take_over)
         try:
             action = await run_in_threadpool(library.update, action_id, **kwargs)
-        except ActionKeyError as e:
+        except ActionLibraryError as e:
             return JSONResponse(
                 status_code=e.status_code,
                 content={"code": e.code, "message": e.message},

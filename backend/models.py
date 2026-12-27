@@ -5,10 +5,58 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 
 ACTION_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _clean_invocation_text(value, *, field_name: str, max_len: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} 必须是字符串")
+    if _CONTROL_CHAR_RE.search(value):
+        raise ValueError(f"{field_name} 不得包含控制字符")
+    cleaned = value.strip()
+    if not (1 <= len(cleaned) <= max_len):
+        raise ValueError(f"{field_name} 长度必须为 1-{max_len} 字符")
+    return cleaned
+
+
+def _clean_invocation_list(value, *, field_name: str, min_items: int, max_items: int) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError(f"{field_name} 必须是字符串数组")
+    if not (min_items <= len(value) <= max_items):
+        raise ValueError(f"{field_name} 条数必须为 {min_items}-{max_items}")
+    return [
+        _clean_invocation_text(item, field_name=f"{field_name}[{i}]", max_len=32)
+        for i, item in enumerate(value)
+    ]
+
+
+class Invocation(BaseModel):
+    """Contract §10.1 action invocation text (trimmed and validated)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    phrases: list[str]
+    objects: list[str] = Field(default_factory=list)
+    start: str
+
+    @field_validator("phrases", mode="before")
+    @classmethod
+    def _validate_phrases(cls, value):
+        return _clean_invocation_list(value, field_name="phrases", min_items=1, max_items=10)
+
+    @field_validator("objects", mode="before")
+    @classmethod
+    def _validate_objects(cls, value):
+        return _clean_invocation_list(value, field_name="objects", min_items=0, max_items=20)
+
+    @field_validator("start", mode="before")
+    @classmethod
+    def _validate_start(cls, value):
+        return _clean_invocation_text(value, field_name="start", max_len=60)
 
 PlayMode = Literal["loop", "once"]
 TransitionKind = Literal["to_action", "to_follow", "to_record", "to_home"]
@@ -43,12 +91,14 @@ class Action:
     duration_s: float
     frames: list[dict] = field(default_factory=list)
     key: Optional[str] = None
+    invocation: Optional[dict] = None
 
     def meta_dict(self) -> dict:
         return {
             "id": self.id,
             "name": self.name,
             "key": self.key,
+            "invocation": self.invocation,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "default_play_mode": self.default_play_mode,
@@ -82,9 +132,13 @@ class SafetyRequest(BaseModel):
 
 
 class ActionPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: Optional[str] = None
     default_play_mode: Optional[PlayMode] = None
     key: Optional[str] = None
+    invocation: Optional[Invocation] = None
+    take_over: Optional[StrictBool] = None
 
 
 class TriggerRequest(BaseModel):
@@ -196,11 +250,24 @@ class ActionMeta(BaseModel):
     id: str
     name: str
     key: Optional[str] = None
+    invocation: Optional[Invocation] = None
     created_at: str
     updated_at: str
     default_play_mode: PlayMode
     duration_s: float
     frame_count: int
+
+
+class CatalogAction(BaseModel):
+    key: str
+    name: str
+    duration_s: float
+    invocation: Optional[Invocation] = None
+
+
+class CatalogResponse(BaseModel):
+    revision: str
+    actions: list[CatalogAction]
 
 
 class ExternalModeStatus(BaseModel):
