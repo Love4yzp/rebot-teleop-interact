@@ -14,7 +14,7 @@ import json
 import logging
 import threading
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,12 +26,20 @@ from .models import (
     Invocation,
     PlayMode,
     SettingsState,
+    format_validation_error,
     normalize_phrase_text,
 )
 
 log = logging.getLogger(__name__)
 
 _UNSET = object()
+
+
+@dataclass(frozen=True)
+class _CatalogRecord:
+    key: str | None
+    entry: dict | None
+    created_at: str
 
 
 class ActionLibraryError(Exception):
@@ -57,7 +65,9 @@ def validate_invocation(raw: object) -> dict | None:
     try:
         return Invocation.model_validate(raw).model_dump()
     except ValidationError as e:
-        raise ActionLibraryError(422, "INVALID_INVOCATION", "invocation 字段无效") from e
+        raise ActionLibraryError(
+            422, "INVALID_INVOCATION", format_validation_error(e.errors())
+        ) from e
 
 
 def validate_action_key(key: str | None) -> str | None:
@@ -85,8 +95,9 @@ class ActionLibrary:
         self.actions_dir.mkdir(parents=True, exist_ok=True)
         self.settings_path = self.root / "settings.json"
         self._lock = threading.RLock()
-        # path -> ((mtime_ns, size), catalog entry or None)
-        self._catalog_cache: dict[Path, tuple[tuple[int, int], dict | None]] = {}
+        # path -> ((mtime_ns, size), catalog record)
+        self._catalog_cache: dict[Path, tuple[tuple[int, int], _CatalogRecord]] = {}
+        self._catalog_warned: set[str] = set()
 
     # ------------------------------------------------------------------
     # Disk I/O
@@ -96,22 +107,46 @@ class ActionLibrary:
 
     def _atomic_write(self, path: Path, payload: dict) -> None:
         tmp = path.with_suffix(".json.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False)
-        tmp.replace(path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            tmp.replace(path)
+        except BaseException:
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as unlink_err:
+                log.warning("Failed to remove temp file %s: %s", tmp, unlink_err)
+            raise
 
     def _read(self, path: Path) -> Action:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
         raw_key = data.get("key")
-        key = raw_key if isinstance(raw_key, str) and raw_key else None
+        key: str | None = None
+        if raw_key is None:
+            key = None
+        elif isinstance(raw_key, str) and ACTION_KEY_RE.fullmatch(raw_key):
+            key = raw_key
+        else:
+            log.warning(
+                "Invalid action key %r in %s, treating as no key", raw_key, path
+            )
         invocation: dict | None = None
         raw_invocation = data.get("invocation")
         if raw_invocation is not None:
             try:
                 invocation = Invocation.model_validate(raw_invocation).model_dump()
             except Exception as e:  # noqa: BLE001
-                log.warning("Invalid invocation in %s, treating as null: %s", path, e)
+                reason = (
+                    format_validation_error(e.errors())
+                    if isinstance(e, ValidationError)
+                    else type(e).__name__
+                )
+                log.warning(
+                    "Invalid invocation in %s, treating as null: %s", path, reason
+                )
                 invocation = None
         return Action(
             id=data["id"],
@@ -126,7 +161,11 @@ class ActionLibrary:
         )
 
     def _catalog_entry(self, action: Action) -> dict | None:
-        if not action.key:
+        if (
+            not action.key
+            or not ACTION_KEY_RE.fullmatch(action.key)
+            or not action.frames
+        ):
             return None
         inv = action.invocation
         invocation = None
@@ -143,6 +182,15 @@ class ActionLibrary:
             "invocation": invocation,
         }
 
+    def _catalog_record(self, action: Action) -> _CatalogRecord:
+        key = (
+            action.key
+            if isinstance(action.key, str) and ACTION_KEY_RE.fullmatch(action.key)
+            else None
+        )
+        entry = self._catalog_entry(action) if key else None
+        return _CatalogRecord(key=key, entry=entry, created_at=action.created_at)
+
     def _refresh_catalog_cache(self, path: Path, action: Action) -> None:
         try:
             st = path.stat()
@@ -151,13 +199,13 @@ class ActionLibrary:
             return
         self._catalog_cache[path] = (
             (st.st_mtime_ns, st.st_size),
-            self._catalog_entry(action),
+            self._catalog_record(action),
         )
 
     def catalog(self) -> dict:
         """Return catalog payload for contract §10.2, parsing only changed files."""
         with self._lock:
-            entries: list[tuple[str, str, dict]] = []
+            candidates: dict[str, list[tuple[str, str, _CatalogRecord]]] = {}
             seen: set[Path] = set()
             for path in sorted(self.actions_dir.glob("*.json")):
                 if path.name.endswith(".json.tmp"):
@@ -171,21 +219,39 @@ class ActionLibrary:
                 sig = (st.st_mtime_ns, st.st_size)
                 cached = self._catalog_cache.get(path)
                 if cached is not None and cached[0] == sig:
-                    entry = cached[1]
+                    record = cached[1]
                 else:
                     try:
-                        entry = self._catalog_entry(self._read(path))
+                        record = self._catalog_record(self._read(path))
                     except Exception as e:  # noqa: BLE001
                         log.warning("Failed to load %s: %s", path, e)
-                        entry = None
-                    self._catalog_cache[path] = (sig, entry)
-                if entry is not None:
-                    entries.append((entry["key"], path.name, entry))
+                        record = _CatalogRecord(key=None, entry=None, created_at="")
+                    self._catalog_cache[path] = (sig, record)
+                if record.key is not None:
+                    candidates.setdefault(record.key, []).append(
+                        (record.created_at, path.name, record)
+                    )
             for path in list(self._catalog_cache):
                 if path not in seen:
                     self._catalog_cache.pop(path, None)
-            entries.sort(key=lambda item: (item[0], item[1]))
-            actions = [item[2] for item in entries]
+
+            warnings_now: set[str] = set()
+            actions: list[dict] = []
+            for key in sorted(candidates):
+                group = sorted(candidates[key], key=lambda item: (item[0], item[1]))
+                _winner_created, winner_name, winner_record = group[0]
+                if len(group) > 1:
+                    losers = ", ".join(item[1] for item in group[1:])
+                    message = (
+                        f"Duplicate action key '{key}': using {winner_name} "
+                        f"(find_by_key order), ignoring {losers}"
+                    )
+                    warnings_now.add(message)
+                    if message not in self._catalog_warned:
+                        log.warning(message)
+                if winner_record.entry is not None:
+                    actions.append(winner_record.entry)
+            self._catalog_warned = warnings_now
             digest = hashlib.sha256(
                 json.dumps(
                     actions,
@@ -357,12 +423,9 @@ class ActionLibrary:
             now = _now_iso()
             action.updated_at = now
 
-            holder_updates: list[Action] = []
-            for h in holders:
-                new_inv = None if h.id == holder.id else h.invocation
-                holder_updates.append(
-                    replace(h, key=None, invocation=new_inv, updated_at=now)
-                )
+            holder_updates = [
+                replace(h, key=None, invocation=None, updated_at=now) for h in holders
+            ]
 
             # Validation is complete. Clear the old holder(s) first so the key is
             # never held by two actions at once; on failure restore best-effort.

@@ -10,7 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 
 ACTION_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_ZERO_WIDTH_CHARS = "\u200b\u200c\u200d\ufeff"
+_ZERO_WIDTH_TABLE = str.maketrans("", "", _ZERO_WIDTH_CHARS)
+_LINE_SEPARATORS = {"\u2028", "\u2029"}
 
 
 def normalize_phrase_text(text: str) -> str:
@@ -23,12 +25,47 @@ def normalize_phrase_text(text: str) -> str:
     )
 
 
+def _safe_error_text(text: object, max_len: int = 200) -> str:
+    safe = str(text).encode("utf-8", errors="replace").decode("utf-8")
+    safe = "".join(ch if ch.isprintable() else " " for ch in safe).strip()
+    return safe[:max_len] or "字段无效"
+
+
+def format_validation_error(errors: list[dict]) -> str:
+    """Turn a Pydantic error list into one short, field-specific reason."""
+    if not errors:
+        return "字段无效"
+    first = errors[0]
+    loc = [str(part) for part in first.get("loc", ()) if part != "body"]
+    msg = str(first.get("msg", "字段无效"))
+    if msg.startswith("Value error, "):
+        msg = msg[len("Value error, "):]
+    msg = _safe_error_text(msg)
+    field = ".".join(_safe_error_text(part) for part in loc)
+    last = loc[-1] if loc else ""
+    if last and msg.startswith(last):
+        return msg
+    if field:
+        return f"{field}: {msg}"
+    return msg
+
+
+def _has_disallowed_unicode(text: str) -> bool:
+    for ch in text:
+        if ch in _LINE_SEPARATORS:
+            return True
+        if unicodedata.category(ch).startswith("C"):
+            return True
+    return False
+
+
 def _clean_invocation_text(value, *, field_name: str, max_len: int) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{field_name} 必须是字符串")
-    if _CONTROL_CHAR_RE.search(value):
+    processed = value.translate(_ZERO_WIDTH_TABLE)
+    if _has_disallowed_unicode(processed):
         raise ValueError(f"{field_name} 不得包含控制字符")
-    cleaned = value.strip()
+    cleaned = processed.strip()
     if not (1 <= len(cleaned) <= max_len):
         raise ValueError(f"{field_name} 长度必须为 1-{max_len} 字符")
     return cleaned
@@ -37,14 +74,19 @@ def _clean_invocation_text(value, *, field_name: str, max_len: int) -> str:
 def _clean_invocation_list(value, *, field_name: str, min_items: int, max_items: int) -> list[str]:
     if not isinstance(value, list):
         raise ValueError(f"{field_name} 必须是字符串数组")
-    if not (min_items <= len(value) <= max_items):
-        raise ValueError(f"{field_name} 条数必须为 {min_items}-{max_items}")
     cleaned: list[str] = []
+    seen: set[str] = set()
     for i, item in enumerate(value):
         text = _clean_invocation_text(item, field_name=f"{field_name}[{i}]", max_len=32)
-        if not normalize_phrase_text(text):
+        norm = normalize_phrase_text(text)
+        if not norm:
             raise ValueError(f"{field_name}[{i}] 去掉标点空白后不能为空")
+        if norm in seen:
+            continue
+        seen.add(norm)
         cleaned.append(text)
+    if not (min_items <= len(cleaned) <= max_items):
+        raise ValueError(f"{field_name} 条数必须为 {min_items}-{max_items}")
     return cleaned
 
 

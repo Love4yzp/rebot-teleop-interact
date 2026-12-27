@@ -519,7 +519,9 @@ def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_pat
 
             dialog = page.get_by_role("alertdialog")
             dialog.wait_for(timeout=5000)
-            assert "旧舞蹈" in dialog.inner_text()
+            dialog_text = dialog.inner_text()
+            assert "旧舞蹈" in dialog_text
+            assert "口令与开场白" in dialog_text and "清除" in dialog_text
             dialog.get_by_role("button", name="确认接管").click()
 
             row_new.locator(".key-badge", has_text="dance").wait_for(timeout=5000)
@@ -567,6 +569,111 @@ def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_pat
             assert page.get_by_role("alertdialog").count() == 0
             old_after_conflict = _actions_by_id(base_url)[old_id]
             assert old_after_conflict["invocation"]["phrases"] == ["举起来", "抬起来"]
+            assert page_errors == []
+        finally:
+            ctx.close()
+
+
+def _http_json(base_url: str, method: str, path: str, payload: dict | None = None) -> dict:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=3) as resp:
+        return json.load(resp)
+
+
+def test_e2e_setup_form_keeps_draft_across_refresh(browser, tmp_path: Path) -> None:
+    """Background action-list refresh must not close/overwrite an open setup form."""
+    cfg = _make_e2e_cfg(tmp_path)
+    draft_id = _seed_action(cfg.recordings_dir, "草稿动作", duration_s=0.35)
+    trigger_id = _seed_action(cfg.recordings_dir, "刷新触发", duration_s=0.6)
+    lib = ActionLibrary(cfg.recordings_dir)
+    lib.update(
+        draft_id,
+        key="draft",
+        invocation={"phrases": ["旧口令"], "objects": ["旧对象"], "start": "旧开场"},
+    )
+    assert trigger_id
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+            row_a = page.locator(".rec-row", has_text="草稿动作")
+            row_b = page.locator(".rec-row", has_text="刷新触发")
+            row_a.wait_for(timeout=5000)
+            row_b.wait_for(timeout=5000)
+
+            row_a.locator(".rec-row__more").click()
+            row_a.get_by_role("menuitem", name="设置触发 Key").click()
+            row_a.get_by_label("触发 Key").fill("typed-key")
+            row_a.get_by_label("口令").fill("草稿口令\n第二句")
+            row_a.get_by_label("对象词").fill("草稿对象")
+            row_a.get_by_label("开场白").fill("草稿开场")
+
+            # Server-side data changes; then trigger an in-app action-list refresh
+            # by renaming another action (stays in standby, same mounted row).
+            updated = _http_json(
+                base_url,
+                "PATCH",
+                f"/api/actions/{draft_id}",
+                {
+                    "key": "server-key",
+                    "invocation": {
+                        "phrases": ["服务端口令"],
+                        "objects": ["服务端对象"],
+                        "start": "服务端开场",
+                    },
+                },
+            )
+            assert updated["key"] == "server-key"
+            row_b.locator(".rec-row__more").click()
+            row_b.get_by_role("menuitem", name="重命名动作").click()
+            name_input = page.get_by_label("动作名称")
+            name_input.fill("刷新触发改名")
+            name_input.press("Enter")
+            page.locator(".rec-row", has_text="刷新触发改名").wait_for(timeout=5000)
+            row_a.locator(".key-badge", has_text="server-key").wait_for(timeout=5000)
+
+            # Form stays open and typed drafts are untouched
+            key_input = row_a.get_by_label("触发 Key")
+            key_input.wait_for(timeout=3000)
+            assert key_input.input_value() == "typed-key"
+            assert row_a.get_by_label("口令").input_value() == "草稿口令\n第二句"
+            assert row_a.get_by_label("对象词").input_value() == "草稿对象"
+            assert row_a.get_by_label("开场白").input_value() == "草稿开场"
+
+            # Cancel discards drafts; reopening shows latest server data
+            row_a.get_by_role("button", name="取消", exact=True).click()
+            key_input.wait_for(state="detached", timeout=3000)
+            row_a.locator(".rec-row__more").click()
+            row_a.get_by_role("menuitem", name="设置触发 Key").click()
+            assert row_a.get_by_label("触发 Key").input_value() == "server-key"
+            assert row_a.get_by_label("口令").input_value() == "服务端口令"
+            assert row_a.get_by_label("对象词").input_value() == "服务端对象"
+            assert row_a.get_by_label("开场白").input_value() == "服务端开场"
+
+            # Save success also leaves the form showing the latest saved values
+            row_a.get_by_label("触发 Key").fill("saved-key")
+            row_a.get_by_label("开场白").fill("已保存开场")
+            row_a.get_by_role("button", name="保存", exact=True).click()
+            row_a.locator(".key-badge", has_text="saved-key").wait_for(timeout=5000)
+            row_a.get_by_label("触发 Key").wait_for(state="detached", timeout=3000)
+            saved = _wait_action_state(
+                base_url,
+                draft_id,
+                lambda a: a["key"] == "saved-key"
+                and a.get("invocation", {}).get("start") == "已保存开场",
+            )
+            assert saved["invocation"]["phrases"] == ["服务端口令"]
+            row_a.locator(".rec-row__more").click()
+            row_a.get_by_role("menuitem", name="设置触发 Key").click()
+            assert row_a.get_by_label("触发 Key").input_value() == "saved-key"
+            assert row_a.get_by_label("开场白").input_value() == "已保存开场"
             assert page_errors == []
         finally:
             ctx.close()

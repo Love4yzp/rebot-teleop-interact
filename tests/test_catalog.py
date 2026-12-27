@@ -8,6 +8,7 @@ import json
 import os
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -36,18 +37,20 @@ def _write_raw_action(
     action_id: str,
     name: str,
     *,
-    key: str | None = None,
+    key: object = None,
     invocation: object = "__missing__",
     duration: float = 0.12,
+    created_at: str = "2026-01-01T00:00:00Z",
+    frames: list[dict] | None = None,
 ) -> Path:
     data: dict = {
         "id": action_id,
         "name": name,
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
+        "created_at": created_at,
+        "updated_at": created_at,
         "default_play_mode": "once",
         "duration_s": duration,
-        "frames": _frames(duration),
+        "frames": _frames(duration) if frames is None else frames,
     }
     if key is not None:
         data["key"] = key
@@ -208,7 +211,7 @@ def test_a71_invocation_patch_validation_and_null_semantics(tmp_path: Path):
             {"invocation": {"phrases": [123], "start": "x"}},
             {"invocation": {"phrases": ["a\tb"], "start": "x"}},
             {"invocation": {"phrases": ["a\x00b"], "start": "x"}},
-            {"invocation": {"phrases": ["ok"], "objects": ["o" * 5 for _ in range(21)], "start": "x"}},
+            {"invocation": {"phrases": ["ok"], "objects": [f"o{i}" for i in range(21)], "start": "x"}},
             {"invocation": {"phrases": ["ok"], "objects": ["o" * 33], "start": "x"}},
             {"invocation": {"phrases": ["ok"], "objects": "nope", "start": "x"}},
             {"invocation": {"phrases": ["ok"], "objects": [], "start": ""}},
@@ -695,3 +698,280 @@ def test_a75_legacy_and_corrupted_invocation_read_as_null(tmp_path: Path, caplog
     # find_by_key still resolves the legacy action for trigger playback
     found = lib.find_by_key("legacy")
     assert found is not None and found.id == "legacy1" and found.invocation is None
+
+
+# ---------------------------------------------------------------------------
+# A77: Unicode validation, zero-width stripping, and tmp cleanup
+# ---------------------------------------------------------------------------
+
+def test_a77_unicode_validation_and_tmp_cleanup(tmp_path: Path):
+    """A77: Strip ZW chars, reject other C categories/2028/2029/lone surrogates, clean tmp."""
+    app = build_app(_make_cfg(tmp_path))
+    lib = ActionLibrary(tmp_path)
+    action = _make_keyed_action(lib, "Unicode 动作", key="uni")
+    actions_dir = tmp_path / "actions"
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        r_ok = client.patch(
+            f"/api/actions/{action.id}",
+            json={
+                "invocation": {
+                    "phrases": ["跳\u200b舞"],
+                    "objects": ["机器\u200c人", "小\u200d车"],
+                    "start": "好\ufeff的",
+                }
+            },
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        assert r_ok.json()["invocation"] == {
+            "phrases": ["跳舞"],
+            "objects": ["机器人", "小车"],
+            "start": "好的",
+        }
+
+        bad_cases = [
+            ({"phrases": ["a\u2028b"], "objects": [], "start": "x"}, "phrases"),
+            ({"phrases": ["a\u2029b"], "objects": [], "start": "x"}, "phrases"),
+            ({"phrases": ["a\u200eb"], "objects": [], "start": "x"}, "phrases"),
+            ({"phrases": ["a\ue000b"], "objects": [], "start": "x"}, "phrases"),
+            ({"phrases": ["a\u0085b"], "objects": [], "start": "x"}, "phrases"),
+            ({"phrases": ["a\ud800b"], "objects": [], "start": "x"}, "phrases"),
+            ({"phrases": ["ok"], "objects": ["a\ud800b"], "start": "x"}, "objects"),
+            ({"phrases": ["ok"], "objects": [], "start": "a\u2028b"}, "start"),
+            ({"phrases": ["\u200b"], "objects": [], "start": "x"}, "phrases"),
+        ]
+        for inv, expected_field in bad_cases:
+            raw = json.dumps({"invocation": inv}, ensure_ascii=True)
+            r = client.patch(
+                f"/api/actions/{action.id}",
+                content=raw,
+                headers={"Content-Type": "application/json"},
+            )
+            assert r.status_code == 422, f"{inv!r} got {r.status_code}: {r.text}"
+            body = r.json()
+            assert body["code"] == "INVALID_INVOCATION"
+            assert expected_field in body["message"]
+            assert "detail" not in body
+            assert not list(actions_dir.glob("*.tmp"))
+        assert lib.get(action.id).invocation["start"] == "好的"
+        assert not list(actions_dir.glob("*.tmp"))
+
+    # Direct write failures must clean up the temp file they created.
+    target = actions_dir / "atomic-test.json"
+    tmp = target.with_suffix(".json.tmp")
+    with pytest.raises(TypeError):
+        lib._atomic_write(target, {"bad": object()})
+    assert not tmp.exists() and not target.exists()
+
+    lib._atomic_write(target, {"ok": 1})
+    original = target.read_bytes()
+    with patch.object(Path, "replace", side_effect=OSError("injected replace failure")):
+        with pytest.raises(OSError):
+            lib._atomic_write(target, {"ok": 2})
+    assert not tmp.exists()
+    assert target.read_bytes() == original
+
+
+# ---------------------------------------------------------------------------
+# A78: manual files: invalid key, empty frames, duplicate key winner + warnings
+# ---------------------------------------------------------------------------
+
+def test_a78_manual_files_catalog_rules_and_warning_dedup(tmp_path: Path, caplog):
+    """A78: Bad keys become None, empty frames excluded, duplicate key picks find_by_key winner."""
+    lib = ActionLibrary(tmp_path)
+    actions_dir = tmp_path / "actions"
+    bad_key_path = _write_raw_action(
+        actions_dir, "badkey", "坏 key", key="Bad Key", invocation=VALID_INV
+    )
+    empty_path = _write_raw_action(actions_dir, "empty", "空帧", key="empty", frames=[])
+    early_path = _write_raw_action(
+        actions_dir,
+        "dupB",
+        "较早重复",
+        key="dup",
+        created_at="2026-01-01T00:00:00Z",
+    )
+    late_path = _write_raw_action(
+        actions_dir,
+        "dupA",
+        "较晚重复",
+        key="dup",
+        created_at="2026-01-02T00:00:00Z",
+    )
+    original_bytes = {p: p.read_bytes() for p in (bad_key_path, empty_path, early_path, late_path)}
+
+    winner = lib.find_by_key("dup")
+    assert winner is not None and winner.id == "dupB" and winner.name == "较早重复"
+    assert lib.get("badkey").key is None
+    assert lib.get("badkey").invocation == VALID_INV
+
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        c1 = lib.catalog()
+        c2 = lib.catalog()
+        c3 = lib.catalog()
+
+    assert c1 == c2 == c3
+    assert [a["key"] for a in c1["actions"]] == ["dup"]
+    assert c1["actions"][0]["name"] == winner.name
+    invalid_warnings = [
+        rec for rec in caplog.records if "Invalid action key" in rec.getMessage()
+    ]
+    dup_warnings = [
+        rec for rec in caplog.records if "Duplicate action key 'dup'" in rec.getMessage()
+    ]
+    assert len(invalid_warnings) == 1
+    assert len(dup_warnings) == 1
+    assert "dupB.json" in dup_warnings[0].getMessage()
+    assert "dupA.json" in dup_warnings[0].getMessage()
+    for path, data in original_bytes.items():
+        assert path.read_bytes() == data
+
+
+# ---------------------------------------------------------------------------
+# A79: duplicate phrases/objects within one action are deduplicated
+# ---------------------------------------------------------------------------
+
+def test_a79_duplicate_phrases_and_objects_deduped(tmp_path: Path):
+    """A79: Normalized duplicate phrases/objects keep the first occurrence."""
+    app = build_app(_make_cfg(tmp_path))
+    lib = ActionLibrary(tmp_path)
+    action = _make_keyed_action(lib, "去重动作")
+
+    with TestClient(app) as client:
+        r = client.patch(
+            f"/api/actions/{action.id}",
+            json={
+                "invocation": {
+                    "phrases": ["跳个舞", "跳 个 舞！", "跳舞", "跳舞！", "Hello", "hELLo"],
+                    "objects": ["机器人", "机器 人", "小车", "小 车"],
+                    "start": "开场",
+                }
+            },
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["invocation"] == {
+            "phrases": ["跳个舞", "跳舞", "Hello"],
+            "objects": ["机器人", "小车"],
+            "start": "开场",
+        }
+        assert lib.get(action.id).invocation["phrases"] == ["跳个舞", "跳舞", "Hello"]
+
+
+# ---------------------------------------------------------------------------
+# A80: 422 messages carry concrete field reasons without secrets/stacks
+# ---------------------------------------------------------------------------
+
+def test_a80_validation_errors_include_field_reasons(tmp_path: Path):
+    """A80: 422 keeps code/shape while message names the field and rule."""
+    cfg = _make_cfg(
+        tmp_path,
+        admin_token=ADMIN_TOKEN,
+        trigger_token=TRIGGER_TOKEN,
+        require_auth=True,
+    )
+    app = build_app(cfg)
+    lib = ActionLibrary(tmp_path)
+    action = _make_keyed_action(lib, "校验动作")
+    headers = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
+
+    with TestClient(app) as client:
+        cases = [
+            (
+                {"invocation": {"phrases": ["ok"], "objects": [], "start": "s" * 61}},
+                "INVALID_INVOCATION",
+                ["start", "1-60"],
+            ),
+            (
+                {
+                    "invocation": {
+                        "phrases": [f"p{i}" for i in range(11)],
+                        "objects": [],
+                        "start": "x",
+                    }
+                },
+                "INVALID_INVOCATION",
+                ["phrases", "1-10"],
+            ),
+            (
+                {
+                    "invocation": {
+                        "phrases": ["ok"],
+                        "objects": [f"o{i}" for i in range(21)],
+                        "start": "x",
+                    }
+                },
+                "INVALID_INVOCATION",
+                ["objects", "0-20"],
+            ),
+            (
+                {"invocation": {"phrases": ["！！"], "objects": [], "start": "x"}},
+                "INVALID_INVOCATION",
+                ["phrases[0]"],
+            ),
+            (
+                {"invocation": {"phrases": ["ok"], "objects": [], "start": 123}},
+                "INVALID_INVOCATION",
+                ["start"],
+            ),
+            ({"bogus": 1}, "INVALID_REQUEST", ["bogus"]),
+        ]
+        for payload, expected_code, fragments in cases:
+            r = client.patch(f"/api/actions/{action.id}", json=payload, headers=headers)
+            assert r.status_code == 422, f"{payload!r} -> {r.status_code} {r.text}"
+            body = r.json()
+            assert set(body.keys()) == {"code", "message"}
+            assert body["code"] == expected_code
+            for fragment in fragments:
+                assert fragment in body["message"], body["message"]
+            assert ADMIN_TOKEN not in body["message"]
+            assert "Traceback" not in body["message"]
+            assert "File " not in body["message"]
+
+    exc = _library_error(
+        lambda: lib.update(
+            action.id,
+            invocation={"phrases": ["ok"], "objects": [], "start": "s" * 61},
+        )
+    )
+    assert getattr(exc, "code", None) == "INVALID_INVOCATION"
+    assert "start" in str(exc) and "1-60" in str(exc)
+
+
+# ---------------------------------------------------------------------------
+# A81: take_over clears invocation on every duplicate holder
+# ---------------------------------------------------------------------------
+
+def test_a81_take_over_clears_all_holder_invocations(tmp_path: Path):
+    """A81: Duplicate external key holders all lose key/invocation on take_over."""
+    lib = ActionLibrary(tmp_path)
+    actions_dir = tmp_path / "actions"
+    _write_raw_action(
+        actions_dir,
+        "h1",
+        "持有者一",
+        key="dup",
+        created_at="2026-01-01T00:00:00Z",
+        invocation={"phrases": ["口令一"], "objects": [], "start": "一"},
+    )
+    _write_raw_action(
+        actions_dir,
+        "h2",
+        "持有者二",
+        key="dup",
+        created_at="2026-01-02T00:00:00Z",
+        invocation={"phrases": ["口令二"], "objects": [], "start": "二"},
+    )
+    target = lib.create(frames=_frames(), name="接管目标")
+
+    updated = lib.update(
+        target.id,
+        key="dup",
+        invocation={"phrases": ["新口令"], "objects": [], "start": "新开场"},
+        take_over=True,
+    )
+    assert updated.key == "dup"
+    disk = ActionLibrary(tmp_path)
+    assert disk.get("h1").key is None and disk.get("h1").invocation is None
+    assert disk.get("h2").key is None and disk.get("h2").invocation is None
+    assert [a.id for a in disk.list() if a.key == "dup"] == [target.id]

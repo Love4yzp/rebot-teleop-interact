@@ -79,6 +79,7 @@ export function RecordingRow({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(action.name);
   const [editingSetup, setEditingSetup] = useState(false);
+  const [syncedAction, setSyncedAction] = useState<ActionMeta>(action);
   const [keyDraft, setKeyDraft] = useState(action.key ?? "");
   const [phrasesDraft, setPhrasesDraft] = useState(
     (action.invocation?.phrases ?? []).join("\n"),
@@ -93,19 +94,34 @@ export function RecordingRow({
   const inputRef = useRef<HTMLInputElement>(null);
   const keyInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const editingSetupRef = useRef(false);
+  editingSetupRef.current = editingSetup;
 
   useEffect(() => {
+    editingSetupRef.current = false;
     setEditing(false);
     setEditingSetup(false);
     setMenuOpen(false);
     setFormError(null);
     setSavingSetup(false);
+    setSyncedAction(action);
     setDraft(action.name);
     setKeyDraft(action.key ?? "");
     setPhrasesDraft((action.invocation?.phrases ?? []).join("\n"));
     setObjectsDraft((action.invocation?.objects ?? []).join("\n"));
     setStartDraft(action.invocation?.start ?? "");
-  }, [action.id, action.name, action.key, action.invocation]);
+  }, [action.id]);
+
+  useEffect(() => {
+    setSyncedAction(action);
+    if (editingSetupRef.current) return;
+    setEditing(false);
+    setDraft(action.name);
+    setKeyDraft(action.key ?? "");
+    setPhrasesDraft((action.invocation?.phrases ?? []).join("\n"));
+    setObjectsDraft((action.invocation?.objects ?? []).join("\n"));
+    setStartDraft(action.invocation?.start ?? "");
+  }, [action.name, action.key, action.invocation, action.updated_at]);
 
   useEffect(() => {
     if (editing) {
@@ -159,28 +175,34 @@ export function RecordingRow({
 
   function openSetup() {
     setFormError(null);
-    setKeyDraft(action.key ?? "");
-    setPhrasesDraft((action.invocation?.phrases ?? []).join("\n"));
-    setObjectsDraft((action.invocation?.objects ?? []).join("\n"));
-    setStartDraft(action.invocation?.start ?? "");
+    setKeyDraft(syncedAction.key ?? "");
+    setPhrasesDraft((syncedAction.invocation?.phrases ?? []).join("\n"));
+    setObjectsDraft((syncedAction.invocation?.objects ?? []).join("\n"));
+    setStartDraft(syncedAction.invocation?.start ?? "");
     setMenuOpen(false);
+    editingSetupRef.current = true;
     setEditingSetup(true);
   }
 
   function closeSetup() {
+    editingSetupRef.current = false;
     setEditingSetup(false);
     setFormError(null);
+    setKeyDraft(syncedAction.key ?? "");
+    setPhrasesDraft((syncedAction.invocation?.phrases ?? []).join("\n"));
+    setObjectsDraft((syncedAction.invocation?.objects ?? []).join("\n"));
+    setStartDraft(syncedAction.invocation?.start ?? "");
   }
 
   function buildSetupPatch(): ActionPatchPayload {
     const patch: ActionPatchPayload = {};
     const trimmedKey = keyDraft.trim();
     const nextKey = trimmedKey === "" ? null : trimmedKey;
-    if (nextKey !== (action.key ?? null)) {
+    if (nextKey !== (syncedAction.key ?? null)) {
       patch.key = nextKey;
     }
 
-    const current = action.invocation ?? null;
+    const current = syncedAction.invocation ?? null;
     const phrases = parseLines(phrasesDraft);
     const objects = parseLines(objectsDraft);
     const start = startDraft.trim();
@@ -205,11 +227,17 @@ export function RecordingRow({
       closeSetup();
       return;
     }
-    const nextKey = patch.key !== undefined ? patch.key : action.key;
+    const nextKey = patch.key !== undefined ? patch.key : syncedAction.key;
     setSavingSetup(true);
     setFormError(null);
     try {
-      await api.updateAction(action.id, patch);
+      const updated = await api.updateAction(action.id, patch);
+      setSyncedAction(updated);
+      setDraft(updated.name);
+      setKeyDraft(updated.key ?? "");
+      setPhrasesDraft((updated.invocation?.phrases ?? []).join("\n"));
+      setObjectsDraft((updated.invocation?.objects ?? []).join("\n"));
+      setStartDraft(updated.invocation?.start ?? "");
       const touchedInvocation = "invocation" in patch;
       const messageParts: string[] = [];
       if (patch.key !== undefined) {
@@ -229,16 +257,20 @@ export function RecordingRow({
         setSavingSetup(false);
         const confirmed = await confirm({
           title: "触发 Key 已被占用",
-          description: `${message}。确认从原动作接管这个 Key 吗？接管后原动作会失去该 Key${
-            "invocation" in patch ? "" : "及其口令与开场白"
-          }。`,
+          description: `${message}。确认从原动作接管这个 Key 吗？接管后原动作会失去该 Key，其口令与开场白也会被清除。`,
           confirmLabel: "确认接管",
           danger: true,
         });
         if (confirmed) {
           setSavingSetup(true);
           try {
-            await api.updateAction(action.id, { ...patch, take_over: true });
+            const updated = await api.updateAction(action.id, { ...patch, take_over: true });
+            setSyncedAction(updated);
+            setDraft(updated.name);
+            setKeyDraft(updated.key ?? "");
+            setPhrasesDraft((updated.invocation?.phrases ?? []).join("\n"));
+            setObjectsDraft((updated.invocation?.objects ?? []).join("\n"));
+            setStartDraft(updated.invocation?.start ?? "");
             toast.push("ok", `已接管触发 Key「${nextKey ?? ""}」`);
             setSavingSetup(false);
             closeSetup();

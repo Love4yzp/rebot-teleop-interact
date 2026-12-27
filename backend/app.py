@@ -55,6 +55,7 @@ from .models import (
     StateSnapshot,
     TriggerRequest,
     TriggerResponse,
+    format_validation_error,
 )
 from .storage import ActionLibrary, ActionLibraryError
 
@@ -153,14 +154,15 @@ def build_app(cfg: Config | None = None) -> FastAPI:
                 content={"code": "INVALID_REQUEST", "message": "触发请求参数无效"},
             )
         if request.method == "PATCH" and re.fullmatch(r"/api/actions/[^/]+", request.url.path):
+            message = format_validation_error(exc.errors())
             if any("invocation" in str(err.get("loc", ())) for err in exc.errors()):
                 return JSONResponse(
                     status_code=422,
-                    content={"code": "INVALID_INVOCATION", "message": "invocation 字段无效"},
+                    content={"code": "INVALID_INVOCATION", "message": message},
                 )
             return JSONResponse(
                 status_code=422,
-                content={"code": "INVALID_REQUEST", "message": "动作参数无效"},
+                content={"code": "INVALID_REQUEST", "message": message},
             )
         return await request_validation_exception_handler(request, exc)
 
