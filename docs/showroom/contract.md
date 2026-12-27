@@ -196,10 +196,10 @@ metadata:
 `Action.invocation: {"phrases":[str], "objects":[str], "start":str} | null`，旧文件读作 `null`。
 
 - 用 `PATCH /api/actions/{id}` 整体设置或显式传 `null` 清除；不传则不变。多余字段、类型错误或超限 422。
-- `phrases` 1–10 条、`objects` 0–20 条，每条去首尾空白后 1–32 字符；`start` 1–60 字符；不得含控制字符。
+- `phrases` 1–10 条、`objects` 0–20 条，每条去首尾空白后 1–32 字符，且去掉标点空白后不得为空；`start` 1–60 字符；不得含控制字符。
 - 口令在全库内（比较时忽略大小写、空白和标点）不得重复，冲突 409 `PHRASE_CONFLICT`，信息中写明占用者。检查与写入在同一把库锁内。
 - 可以先填 `invocation` 后设 key；没有 key 的动作不进目录。文件中该字段损坏时读作 `null` 并记日志，不得影响动作加载与播放。
-- `PATCH` 可带 `take_over: true`：同一把锁内把 `key` 从原动作移到本动作；本次未传 `invocation` 时一并移走原动作的 `invocation`。用于重录。先校验再写；任何时刻都不得让两个动作同时持有同一 key，中途失败允许暂时无人持有。不传 `take_over` 时冲突仍为 409。
+- `PATCH` 可带 `take_over: true`：同一把锁内把 `key` 从原动作移到本动作，并清空原动作的 `invocation`；本次传了 `invocation`（含 `null`）就用本次的，未传则沿用原动作的，原动作没有则保留本动作自己的。口令查重时不计原动作，因此重录可沿用同样的口令。用于重录。先校验再写；任何时刻都不得让两个动作同时持有同一 key。写入中途失败时应尽力恢复原动作的 key 与 `invocation`，恢复也失败才允许暂时无人持有，并记错误日志。不传 `take_over` 时冲突仍为 409。
 
 ### 10.2 `GET /api/catalog`
 
