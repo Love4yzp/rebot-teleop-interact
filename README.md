@@ -17,7 +17,19 @@ Seeed B601-DM 7 轴机械臂的**纯关节空间**遥操、动作录放、展台
 - 声明式外挂模式交接（External Modes）：在 `recordings/external_modes.json`（或 `REBOT_EXTERNAL_MODES_FILE`）中配置外部项目（如语音视觉抓取、手眼标定，支持 `webhook` 与原生 `command` 两种接入方式），前端自动渲染一键切换入口，按 `回零失能关串口 → 启动外挂 → 确认停止 → 收回串口` 原子交接，无需修改本仓代码或另写切换壳。
 - LeRobot 动作导入：内置 `scripts/import_lerobot_recordings.py`，可把 `lerobot-demo` 的角度制 JSON 批量转换并校验后导入动作库。
 
-## 快速部署（Linux + Docker）
+## 展厅三步部署
+
+展厅场景（与 OpenVoiceStream 语音服务通过 HTTP + Bearer 令牌解耦）优先使用 `deploy/showroom.sh`；需要手工排障时再用下方「快速部署」和 `deploy/docker-compose.showroom.yml`。
+
+1. **机械臂端**：运行 `deploy/showroom.sh setup`（需 Docker Compose `>= 2.24.4`，交互选择 `/dev/serial/by-id/...` 并生成 `600` 权限 `.env.showroom`，密钥不打印），清场且确认物理急停触手可及后运行 `deploy/showroom.sh up`（非交互传 `--confirm-safety`）。
+2. **语音端**：在语音仓运行 `deploy/showroom/showroom.sh setup --arm-env <机械臂 .env.showroom>` 自动识别 J4012 / RK3576 并导入 `REBOT_TRIGGER_TOKEN`，再运行 `deploy/showroom/showroom.sh up`（若启用 Reachy，先在宿主机单独启动 `reachy-mini-daemon --no-media`）。
+3. **录制与联调**：打开 `http://<主机IP>:5000` 录制动作、填写 `key` 和触发口令，等待约 10 秒后用 `deploy/showroom/showroom.sh status` 确认服务正常并测试触发与停止（语音「停止」不能替代物理急停）。
+
+常用子命令：`deploy/showroom.sh setup | up | down | status | logs`（`down` 不会带 `-v`，保留 `recordings/`）。
+
+---
+
+## 快速部署（Linux + Docker，手工备用）
 
 ### 1. 确认宿主机串口 major 号
 
