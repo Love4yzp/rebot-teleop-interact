@@ -14,5 +14,12 @@ frontend/dist/
 # Local recordings (deployment artifact, not source)
 recordings/
 
+# Environment / secrets (keep *.example tracked)
+.env
+.env.*
+!.env.example
+!.env.*.example
+deploy/.env.showroom
+
 # Parent project integration (chaihuo-car specific)
 manage.sh

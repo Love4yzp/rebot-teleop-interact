@@ -25,7 +25,18 @@ Seeed B601-DM 7 轴机械臂的**纯关节空间**遥操、动作录放、展台
 2. **语音端**：在语音仓运行 `deploy/showroom/showroom.sh setup --arm-env <机械臂 .env.showroom>` 自动识别 J4012 / RK3576 并导入 `REBOT_TRIGGER_TOKEN`，再运行 `deploy/showroom/showroom.sh up`（若启用 Reachy，先在宿主机单独启动 `reachy-mini-daemon --no-media`）。
 3. **录制与联调**：打开 `http://<主机IP>:5000` 录制动作、填写 `key` 和触发口令，等待约 10 秒后用 `deploy/showroom/showroom.sh status` 确认服务正常并测试触发与停止（语音「停止」不能替代物理急停）。
 
-常用子命令：`deploy/showroom.sh setup | up | down | status | logs`（`down` 不会带 `-v`，保留 `recordings/`）。
+常用子命令：`deploy/showroom.sh setup | record | exhibit | up | down | status | logs`（`down` 不会带 `-v`，保留 `recordings/`）。
+
+**录制 → 恢复展示（启用/关闭主臂）**
+
+- `setup` 默认写入 `MASTER_PORT=none`（无头展示模式）。需要用主臂录制动作时：
+  1. **录制**：`deploy/showroom.sh record`（可交互选择 `/dev/serial/by-id/...` 或传 `--master-port <路径>`；只修改 `MASTER_PORT`，不丢其他配置），然后重新运行 `deploy/showroom.sh up` 生效。
+  2. **登录网页**：`deploy/showroom.sh` 不会在终端打印密钥。本地查看 `REBOT_ADMIN_TOKEN`：
+     ```bash
+     grep '^REBOT_ADMIN_TOKEN=' deploy/.env.showroom | cut -d= -f2-
+     ```
+     （不要把令牌贴进聊天记录或日志。）
+  3. **恢复展示**：录完后在网页回零失能，运行 `deploy/showroom.sh exhibit` 将 `MASTER_PORT` 恢复为 `none`，再重新运行 `deploy/showroom.sh up` 生效。
 
 ---
 

@@ -25,20 +25,23 @@ PROC_NET_TCP6="${PROC_NET_TCP6:-/proc/net/tcp6}"
 usage() {
   cat <<'EOF'
 Usage:
-  deploy/showroom.sh setup [--env-file <path>] [--slave-port <path>] [--port <n>] [--non-interactive]
-  deploy/showroom.sh up    [--env-file <path>] [--build] [--confirm-safety|--yes]
-  deploy/showroom.sh down  [--env-file <path>]
-  deploy/showroom.sh status [--env-file <path>]
-  deploy/showroom.sh logs  [--env-file <path>] [-f|--follow] [--tail <n>]
+  deploy/showroom.sh setup   [--env-file <path>] [--slave-port <path>] [--port <n>] [--non-interactive]
+  deploy/showroom.sh record  [--env-file <path>] [--master-port <path>] [--non-interactive]
+  deploy/showroom.sh exhibit [--env-file <path>]
+  deploy/showroom.sh up      [--env-file <path>] [--build] [--confirm-safety|--yes]
+  deploy/showroom.sh down    [--env-file <path>]
+  deploy/showroom.sh status  [--env-file <path>]
+  deploy/showroom.sh logs    [--env-file <path>] [-f|--follow] [--tail <n>]
 
 Options:
-  --env-file <path>    Path to .env file (default: deploy/.env.showroom)
-  --slave-port <path>  Pin SLAVE_PORT explicitly (e.g. /dev/serial/by-id/usb-...)
-  --port <n>           Host port for arm Web UI/API (default: 5000)
-  --build              Force image rebuild during `up`
-  --confirm-safety     Confirm area is clear and physical E-stop is within reach (alias: --yes)
-  --non-interactive    Do not prompt for interactive input during `setup`
-  -h, --help           Show this help message
+  --env-file <path>     Path to .env file (default: deploy/.env.showroom)
+  --slave-port <path>   Pin SLAVE_PORT explicitly (e.g. /dev/serial/by-id/usb-...)
+  --master-port <path>  Pin MASTER_PORT explicitly during `record`
+  --port <n>            Host port for arm Web UI/API (default: 5000)
+  --build               Force image rebuild during `up`
+  --confirm-safety      Confirm area is clear and physical E-stop is within reach (alias: --yes)
+  --non-interactive     Do not prompt for interactive input during `setup`/`record`
+  -h, --help            Show this help message
 EOF
 }
 
@@ -92,6 +95,29 @@ has_env_key() {
 append_env_kv() {
   local file="$1" key="$2" val="$3"
   printf '%s=%s\n' "${key}" "${val}" >> "${file}"
+}
+
+upsert_env_kv() {
+  local file="$1" key="$2" val="$3"
+  local tmp line found=0 prev_umask
+  prev_umask="$(umask)"
+  umask 077
+  tmp="$(mktemp "$(dirname "${file}")/.env.tmp.XXXXXX")"
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="$(trim_cr "${line}")"
+    if [[ "${line}" == "${key}="* ]]; then
+      printf '%s=%s\n' "${key}" "${val}" >> "${tmp}"
+      found=1
+    else
+      printf '%s\n' "${line}" >> "${tmp}"
+    fi
+  done < "${file}"
+  if (( found == 0 )); then
+    printf '%s=%s\n' "${key}" "${val}" >> "${tmp}"
+  fi
+  chmod 600 "${tmp}"
+  mv -f "${tmp}" "${file}"
+  umask "${prev_umask}"
 }
 
 generate_secret() {
@@ -308,6 +334,55 @@ cmd_setup() {
   echo "  3. Clear the area, keep the physical E-stop within reach, then run: deploy/showroom.sh up --env-file \"${env_file}\""
 }
 
+cmd_record() {
+  local env_file="$1"
+  local master_port="$2"
+  local non_interactive="$3"
+
+  [[ -f "${env_file}" ]] || die "env file not found: ${env_file} (run 'deploy/showroom.sh setup' first)"
+
+  local chosen="${master_port}"
+  if [[ -z "${chosen}" ]]; then
+    local -a candidates=()
+    while IFS= read -r line; do
+      candidates+=("${line}")
+    done < <(list_serial_candidates || true)
+
+    if (( ${#candidates[@]} > 0 && non_interactive == 0 )); then
+      echo "Detected serial ports under ${SERIAL_BY_ID_DIR} for leader arm (not opened):"
+      local i
+      for i in "${!candidates[@]}"; do
+        printf '  [%d] %s\n' "$((i + 1))" "${candidates[${i}]}"
+      done
+      local choice=""
+      read -r -p "Select leader arm port number (MASTER_PORT): " choice || true
+      if [[ "${choice}" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#candidates[@]} )); then
+        chosen="${candidates[$((choice - 1))]}"
+      else
+        die "invalid selection; pass --master-port <path> explicitly"
+      fi
+    else
+      die "MASTER_PORT not specified; pass --master-port <path> (never auto-guessed)"
+    fi
+  fi
+
+  upsert_env_kv "${env_file}" "MASTER_PORT" "${chosen}"
+  info "updated MASTER_PORT in ${env_file} (other keys preserved, mode 600)"
+  echo "Next steps:"
+  echo "  1. Re-run 'deploy/showroom.sh up --env-file \"${env_file}\"' to apply recording mode."
+  echo "  2. Open the web UI and log in with REBOT_ADMIN_TOKEN (view locally with: grep '^REBOT_ADMIN_TOKEN=' \"${env_file}\" | cut -d= -f2-)."
+  echo "  3. After recording and homing/disabling torque, run: deploy/showroom.sh exhibit --env-file \"${env_file}\" && deploy/showroom.sh up --env-file \"${env_file}\""
+}
+
+cmd_exhibit() {
+  local env_file="$1"
+  [[ -f "${env_file}" ]] || die "env file not found: ${env_file} (run 'deploy/showroom.sh setup' first)"
+
+  upsert_env_kv "${env_file}" "MASTER_PORT" "none"
+  info "restored MASTER_PORT=none in ${env_file} (other keys preserved, mode 600)"
+  echo "Next step: re-run 'deploy/showroom.sh up --env-file \"${env_file}\"' to return to headless exhibition mode."
+}
+
 cmd_up() {
   local env_file="$1"
   local force_build="$2"
@@ -421,6 +496,7 @@ main() {
 
   local env_file="${DEFAULT_ENV_FILE}"
   local slave_port=""
+  local master_port=""
   local port=""
   local force_build=0
   local confirm_safety=0
@@ -433,6 +509,8 @@ main() {
       --env-file=*) env_file="${1#*=}"; shift ;;
       --slave-port) slave_port="${2:-}"; shift 2 ;;
       --slave-port=*) slave_port="${1#*=}"; shift ;;
+      --master-port) master_port="${2:-}"; shift 2 ;;
+      --master-port=*) master_port="${1#*=}"; shift ;;
       --port) port="${2:-}"; shift 2 ;;
       --port=*) port="${1#*=}"; shift ;;
       --build) force_build=1; shift ;;
@@ -445,11 +523,13 @@ main() {
 
   case "${subcmd}" in
     setup) cmd_setup "${env_file}" "${slave_port}" "${port}" "${non_interactive}" ;;
+    record) cmd_record "${env_file}" "${master_port}" "${non_interactive}" ;;
+    exhibit) cmd_exhibit "${env_file}" ;;
     up) cmd_up "${env_file}" "${force_build}" "${confirm_safety}" ;;
     down) cmd_down "${env_file}" ;;
     status) cmd_status "${env_file}" ;;
     logs) cmd_logs "${env_file}" "${extra_args[@]}" ;;
-    *) die "unknown subcommand: ${subcmd} (expected: setup|up|down|status|logs)" ;;
+    *) die "unknown subcommand: ${subcmd} (expected: setup|record|exhibit|up|down|status|logs)" ;;
   esac
 }
 
