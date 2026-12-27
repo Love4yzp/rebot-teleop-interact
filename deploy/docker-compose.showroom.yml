@@ -12,11 +12,15 @@
 #   - leader arm disabled by default (MASTER_PORT=none)
 #   - mandatory bearer/cookie authentication (REBOT_REQUIRE_AUTH=1)
 #   - boot auto-play disabled so headless triggers never hit permanent ARM_BUSY
+#   - host backend/ is NOT bind-mounted over the image code (requires Docker Compose >= v2.24.4 for !override)
 
 services:
   rebot-teleop-interact:
     cap_add:
       - SYS_NICE
+    volumes: !override
+      - /dev:/dev
+      - ../recordings:/app/recordings
     command:
       - nice
       - -n

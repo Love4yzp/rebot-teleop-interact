@@ -390,6 +390,16 @@ def test_a03_token_combinations_and_validation(tmp_path: Path, caplog):
     with pytest.raises(ValueError, match="ASCII"):
         build_app(_make_cfg(tmp_path, admin_token=None, trigger_token="触发令牌"))
 
+    # 7b. Placeholder tokens starting with replace-with- (case-insensitive) rejected without echoing secret
+    for bad_admin in ("replace-with-admin-secret", "REPLACE-WITH-ADMIN-999"):
+        with pytest.raises(ValueError, match="REBOT_ADMIN_TOKEN.*replace-with-") as exc_info:
+            build_app(_make_cfg(tmp_path, admin_token=bad_admin, trigger_token=TRIGGER_TOKEN, require_auth=True))
+        assert bad_admin not in str(exc_info.value)
+    for bad_trigger in ("replace-with-trigger-secret", "Replace-With-Trigger-999"):
+        with pytest.raises(ValueError, match="REBOT_TRIGGER_TOKEN.*replace-with-") as exc_info:
+            build_app(_make_cfg(tmp_path, admin_token=ADMIN_TOKEN, trigger_token=bad_trigger, require_auth=True))
+        assert bad_trigger not in str(exc_info.value)
+
     # 8. Non-ASCII login token and non-ASCII Bearer header return 401 (never 500)
     with TestClient(ad_app) as c:
         r_login = c.post("/api/auth/login", json={"token": "错误口令"})

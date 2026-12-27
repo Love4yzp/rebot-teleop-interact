@@ -93,6 +93,13 @@ def _expected_origin_from_scope(scope: dict) -> Optional[str]:
     return f"{scheme}://{host}"
 
 
+_PLACEHOLDER_TOKEN_PREFIX = "replace-with-"
+
+
+def _is_placeholder_token(value: str) -> bool:
+    return value.strip().lower().startswith(_PLACEHOLDER_TOKEN_PREFIX)
+
+
 def _clean_token(raw: Optional[str]) -> Optional[str]:
     if raw is None:
         return None
@@ -184,6 +191,16 @@ class AuthConfig:
             raise ValueError("REBOT_TRIGGER_TOKEN must contain ASCII characters only")
         if admin is not None and not admin.isascii():
             raise ValueError("REBOT_ADMIN_TOKEN must contain ASCII characters only")
+        if trigger is not None and _is_placeholder_token(trigger):
+            raise ValueError(
+                f"REBOT_TRIGGER_TOKEN must not use a placeholder value starting with "
+                f"{_PLACEHOLDER_TOKEN_PREFIX!r}; set a real secret"
+            )
+        if admin is not None and _is_placeholder_token(admin):
+            raise ValueError(
+                f"REBOT_ADMIN_TOKEN must not use a placeholder value starting with "
+                f"{_PLACEHOLDER_TOKEN_PREFIX!r}; set a real secret"
+            )
         if admin and trigger and safe_compare_secret(admin, trigger):
             raise ValueError("REBOT_ADMIN_TOKEN and REBOT_TRIGGER_TOKEN must not be equal")
         origins: set[str] = set()
