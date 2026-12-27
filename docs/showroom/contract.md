@@ -1,4 +1,4 @@
-# 通用展厅契约（v1.5）
+# 通用展厅契约（v1.6）
 
 适用两仓：`Love4yzp/rebot-teleop-interact`（下称 arm）与 `openvoicestream` 的 `agent/ovs_agent/apps/showroom_director/`（下称 director）。
 两仓只通过本文的 HTTP 接口耦合，不互相 import。改接口先改本文。
@@ -26,12 +26,12 @@
 
 | 变量 | 作用 |
 |---|---|
-| `REBOT_TRIGGER_TOKEN` | 只能访问下面 4 条触发路由 |
+| `REBOT_TRIGGER_TOKEN` | 只能访问下面 5 条触发路由 |
 | `REBOT_ADMIN_TOKEN` | 全部路由，含触发路由 |
 | `REBOT_REQUIRE_AUTH=1` | 展厅部署必设；缺 admin token 则拒绝启动 |
 | `REBOT_ALLOWED_ORIGINS` | 可选，逗号分隔，Cookie 鉴权额外允许的 Origin |
 
-触发路由（方法 + 路径精确匹配）：`POST /api/trigger`、`GET /api/runs/{run_id}`、`POST /api/actions/stop`、`GET /api/state`。
+触发路由（方法 + 路径精确匹配）：`POST /api/trigger`、`GET /api/runs/{run_id}`、`POST /api/actions/stop`、`GET /api/state`、`GET /api/catalog`。
 
 - 在 ASGI 层统一拦截，默认拒绝：所有 `/api/*` 与 `/ws` 都要 admin，除非在触发路由表内。公开的只有 `GET /api/health`、`/api/auth/*` 和静态文件。`/docs`、`/redoc`、`/openapi.json` 按 admin 处理。
 - 机器用 `Authorization: Bearer <token>`，常数时间比较。token 不进 URL、日志、快照。
@@ -44,7 +44,7 @@
 
 - `Action.key: str | None`，格式 `^[a-z][a-z0-9_-]{0,31}$`，全库唯一。旧文件无此字段，读作 `None`，不自动生成。
 - 用现有动作 PATCH 接口设置或清除（显式传 `null`）；重复 409 `KEY_CONFLICT`，格式错 422。唯一性检查与写入必须在同一把库锁内。
-- 触发只认 key，不认名字或 uuid。展厅固定两个：`dance`、`lift`。
+- 触发只认 key，不认名字或 uuid。首场用 `dance`、`lift`，可随时新增。
 
 ## 4. `POST /api/trigger`
 
@@ -186,3 +186,45 @@ metadata:
 - 语音和网页按钮都不是急停。现场必须有独立的物理急停。
 - 切断 24 V 时，受重力的关节会下坠；急停选型和臂下净空要按此考虑。
 - 回零和过渡路径是关节空间直接插值，没有碰撞检测，需要人工清场。
+
+## 10. 动作目录与自动同步（v1.6）
+
+目的：录完动作后只在 arm 网页填一次触发 key、口令和开场白，director 与其它程序自动得到，不改配置、不重启。arm 只保存和分发这些文字，不解释、不做语音识别；口令能否使用由 director 判断。
+
+### 10.1 动作的 `invocation` 字段
+
+`Action.invocation: {"phrases":[str], "objects":[str], "start":str} | null`，旧文件读作 `null`。
+
+- 用 `PATCH /api/actions/{id}` 整体设置或显式传 `null` 清除；不传则不变。多余字段、类型错误或超限 422。
+- `phrases` 1–10 条、`objects` 0–20 条，每条去首尾空白后 1–32 字符；`start` 1–60 字符；不得含控制字符。
+- 口令在全库内（比较时忽略大小写、空白和标点）不得重复，冲突 409 `PHRASE_CONFLICT`，信息中写明占用者。检查与写入在同一把库锁内。
+- 可以先填 `invocation` 后设 key；没有 key 的动作不进目录。文件中该字段损坏时读作 `null` 并记日志，不得影响动作加载与播放。
+- `PATCH` 可带 `take_over: true`：同一把锁内把 `key` 从原动作移到本动作；本次未传 `invocation` 时一并移走原动作的 `invocation`。用于重录。先校验再写；任何时刻都不得让两个动作同时持有同一 key，中途失败允许暂时无人持有。不传 `take_over` 时冲突仍为 409。
+
+### 10.2 `GET /api/catalog`
+
+触发 token 或 admin token 可读，只读，不碰串口、不取 `controller.lock`：
+
+```json
+{"revision":"<内容哈希>","actions":[
+  {"key":"dance","name":"跳舞","duration_s":12.4,
+   "invocation":{"phrases":["跳个舞"],"objects":[],"start":"好，看我跳。"}}]}
+```
+
+- 只列有 key 的动作，按 key 排序；不含 uuid、帧数据。`invocation` 可为 `null`。
+- `revision` 只由 `actions` 内容决定，重启不变。带 `ETag: "<revision>"`；`If-None-Match` 命中返回 304。
+- 目录请求不得让 30 Hz 控制循环变慢：不得每次请求都重新解析全部录制文件，用缓存，写入时失效。
+
+### 10.3 director 同步
+
+配置 `metadata.showroom.arm.catalog_sync: false`（默认，行为与 v1.5 完全一致）、`catalog_poll_s: 10`（5–300）。开启后：
+
+- 后台轮询，不阻塞启动、语音或停止。启动时先用 YAML 动作；拉取失败、401、非法响应保留最后一份有效动作集，不清空，恢复后自动继续。响应超过 256 KB 或 100 个动作视为非法。
+- 合并：目录动作有 `invocation` 时以目录为准，覆盖 YAML 同名项；为 `null` 时用 YAML 同名项，没有则只能用按钮触发，不响应语音。目录中不存在的 key 一律不可触发，即使 YAML 里有。成功同步到空目录即没有可触发动作。
+- 目录动作逐条过与 YAML 相同的校验：规整后至少 2 字、不与其它动作或停止词重复、口令本身经路由必须命中该动作而不是停止；开场白和全部固定话术不得含任何动作口令，其任意前缀后缀不得命中停止或动作。**不合格只拒绝该动作并记录原因，不影响其它动作，不得放宽停止规则。** 与固定话术冲突时拒绝新口令。结果须与动作顺序无关：两个目录动作互相冲突时两个都拒绝。
+- 被拒绝的动作不回退到 YAML 旧口令，以免口令与动作不符。
+- 生效方式：校验完再一次性替换不可变的动作集与路由器；一次话语的路由、查动作、播报使用同一份快照。停止始终可用，任何同步状态下都不得丢失。正在执行的动作不受影响。
+- `revision` 未变不重建。日志只在变化或状态转换时写，不刷屏，不含 token。
+- `GET /api/showroom/actions`（沿用 `OVS_CONTROL_API_KEY`）返回 `{"source":"yaml|catalog","revision","last_sync_ok","last_sync_age_s","active":[{"key","phrases","start"}],"rejected":[{"key","reason"}]}`，供现场排查。
+
+机械臂仍不注册为 LLM 工具。
