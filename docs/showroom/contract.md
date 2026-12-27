@@ -179,7 +179,7 @@ metadata:
 | idle | 丢脸 10 s 后停追踪，每 15 s 重扫，每 8 s 微动 |
 | 机械臂已开始 | 头转向 `azimuth_deg`，到时或停止后恢复 |
 
-动作池：`inquiring2 thoughtful2 laughing2 attentive2 displeased1 thoughtful1`。有线形态下 daemon 会占用 Reachy 自带的摄像头和声卡；语音必须用独立的麦克风/扬声器设备。Reachy 出错只降级，不得阻塞语音或机械臂。`wireless` 时即使 `allow_daemon_restart: true` 也不得因丢包重启 daemon；连续失败只退避重试并告警。
+动作池：`inquiring2 thoughtful2 laughing2 attentive2 displeased1 thoughtful1`。有线形态下声卡二选一：daemon 加 `--no-media`，语音用 Reachy 自带声卡（首场默认；没有人脸追踪和声源转向）；或 daemon 保留媒体，语音用独立的麦克风/扬声器。Reachy 出错只降级，不得阻塞语音或机械臂。`wireless` 时即使 `allow_daemon_restart: true` 也不得因丢包重启 daemon；连续失败只退避重试并告警。
 
 ## 9. 现场安全须知
 
