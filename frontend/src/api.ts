@@ -9,6 +9,7 @@ import type {
   PlayMode,
   SettingsState,
   StateSnapshot,
+  TriggerKeyCreateResponse,
 } from "./types";
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -55,7 +56,22 @@ export function localizeApiError(
     if (trimmed === "管理员令牌无效") {
       return translate("api.invalidToken", undefined, "en");
     }
+    if (trimmed === "管理员密码无效") {
+      return translate("api.invalidPassword", undefined, "en");
+    }
     return translate("api.unauthorized", undefined, "en");
+  }
+  if (code === "INVALID_CURRENT_PASSWORD") {
+    return translate("api.invalidCurrentPassword", undefined, "en");
+  }
+  if (code === "INVALID_PASSWORD") {
+    return translate("api.invalidPasswordFormat", undefined, "en");
+  }
+  if (code === "ALREADY_CONFIGURED") {
+    return translate("api.alreadyConfigured", undefined, "en");
+  }
+  if (code === "RATE_LIMITED") {
+    return translate("api.rateLimited", undefined, "en");
   }
   if (code === "FORBIDDEN") {
     if (trimmed === "不允许的跨源请求") {
@@ -177,12 +193,26 @@ export interface ActionPatchPayload {
 
 export const api = {
   authStatus: () => req<AuthStatus>("/api/auth/status"),
-  login: (token: string) =>
+  setupPassword: (password: string) =>
+    req<AuthStatus>("/api/auth/setup", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  login: (secret: string, mode: "password" | "token" = "token") =>
     req<AuthStatus>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ token }),
+      body: JSON.stringify(mode === "password" ? { password: secret } : { token: secret }),
     }),
   logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  changePassword: (current_password: string, new_password: string) =>
+    req<AuthStatus>("/api/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+  createTriggerKey: () =>
+    req<TriggerKeyCreateResponse>("/api/auth/trigger-key", { method: "POST" }),
+  revokeTriggerKey: () =>
+    req<AuthStatus>("/api/auth/trigger-key", { method: "DELETE" }),
   listActions: () => req<ActionMeta[]>("/api/actions"),
   startRecord: (name?: string) =>
     req<StateSnapshot>("/api/actions/record/start", {

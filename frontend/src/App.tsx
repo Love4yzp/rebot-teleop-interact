@@ -13,6 +13,19 @@ import { StatusFoot } from "./components/StatusFoot";
 import { ActionPicker } from "./components/ActionPicker";
 import { DeviceDrawer } from "./components/DeviceDrawer";
 
+const DEFAULT_OPEN_AUTH: AuthStatus = {
+  auth_mode: "open",
+  authenticated: true,
+  setup_required: false,
+  password_configured: false,
+  env_admin_token_active: false,
+  trigger_key_configured: false,
+  trigger_key_prefix: null,
+  env_trigger_token_active: false,
+};
+
+const CLI_RESET_CMD = "docker exec rebot-teleop-interact python -m backend.auth_cli reset";
+
 const DEFAULT_SETTINGS: SettingsState = {
   auto_play_enabled: false,
   auto_play_action_ids: [],
@@ -38,7 +51,8 @@ function AppInner() {
   const { lang, t } = useI18n();
   const toast = useToast();
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [loginToken, setLoginToken] = useState("");
+  const [loginSecret, setLoginSecret] = useState("");
+  const [setupConfirm, setSetupConfirm] = useState("");
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
 
@@ -63,8 +77,14 @@ function AppInner() {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setAuth((prev) =>
-        prev?.auth_mode === "token" ? { auth_mode: "token", authenticated: false } : prev,
+        prev && prev.auth_mode !== "open" ? { ...prev, authenticated: false } : prev,
       );
+      void api
+        .authStatus()
+        .then((status) => setAuth(status))
+        .catch(() => {
+          /* ignore */
+        });
     });
     return () => setUnauthorizedHandler(null);
   }, []);
@@ -77,25 +97,60 @@ function AppInner() {
         if (!cancelled) setAuth(status);
       })
       .catch(() => {
-        if (!cancelled) setAuth({ auth_mode: "open", authenticated: true });
+        if (!cancelled) setAuth(DEFAULT_OPEN_AUTH);
       });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  const handleLogin = useCallback(
+  const handleSetup = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
-      if (!loginToken.trim()) {
-        setLoginError(t("login.emptyToken"));
+      const trimmed = loginSecret.trim();
+      if (trimmed.length < 8) {
+        setLoginError(t("setup.tooShort"));
+        return;
+      }
+      if (loginSecret.length > 128) {
+        setLoginError(t("setup.tooLong"));
+        return;
+      }
+      if (loginSecret !== setupConfirm) {
+        setLoginError(t("setup.mismatch"));
         return;
       }
       setLoginBusy(true);
       setLoginError(null);
       try {
-        const status = await api.login(loginToken.trim());
-        setLoginToken("");
+        const status = await api.setupPassword(loginSecret);
+        setLoginSecret("");
+        setSetupConfirm("");
+        setError(null);
+        setAuth(status);
+      } catch (err) {
+        setLoginError(err instanceof Error ? err.message : t("setup.failed"));
+      } finally {
+        setLoginBusy(false);
+      }
+    },
+    [loginSecret, setupConfirm, t],
+  );
+
+  const handleLogin = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const isPasswordMode = auth?.auth_mode === "password";
+      const secret = isPasswordMode ? loginSecret : loginSecret.trim();
+      if (!secret.trim()) {
+        setLoginError(isPasswordMode ? t("login.emptyPassword") : t("login.emptyToken"));
+        return;
+      }
+      setLoginBusy(true);
+      setLoginError(null);
+      try {
+        const status = await api.login(secret, isPasswordMode ? "password" : "token");
+        setLoginSecret("");
         setError(null);
         setAuth(status);
       } catch (err) {
@@ -104,7 +159,7 @@ function AppInner() {
         setLoginBusy(false);
       }
     },
-    [loginToken, t],
+    [auth?.auth_mode, loginSecret, t],
   );
 
   const handleLogout = useCallback(async () => {
@@ -113,7 +168,12 @@ function AppInner() {
     } catch {
       /* ignore */
     }
-    setAuth({ auth_mode: "token", authenticated: false });
+    try {
+      const status = await api.authStatus();
+      setAuth(status);
+    } catch {
+      setAuth((prev) => (prev ? { ...prev, authenticated: false } : DEFAULT_OPEN_AUTH));
+    }
   }, []);
 
   const toggleSelect = useCallback((id: string) => {
@@ -327,10 +387,59 @@ function AppInner() {
   // Play is enabled whenever slave is online and controller is in standby or follow (master NOT required)
   const playDisabled = !(snapshot?.slave_connected && (mode === "standby" || mode === "follow"));
 
-  const needsLogin = authReady && auth.auth_mode === "token" && !auth.authenticated;
+  const needsSetup = authReady && auth.auth_mode === "setup_required" && !auth.authenticated;
+  const needsLogin =
+    authReady &&
+    (auth.auth_mode === "password" || auth.auth_mode === "token") &&
+    !auth.authenticated;
+  const isPasswordLogin = auth?.auth_mode === "password";
 
   return (
     <>
+      {needsSetup && (
+        <div className="conn-overlay">
+          <form className="conn-card login-form" onSubmit={(e) => void handleSetup(e)}>
+            <div className="login-form__head">
+              <span className="brand">rebot-teleop-interact</span>
+              <LangToggle />
+            </div>
+            <div className="conn-card__title">{t("setup.title")}</div>
+            <div className="conn-card__hint">{t("setup.hint")}</div>
+            <input
+              type="password"
+              className="login-input"
+              placeholder={t("setup.placeholderPassword")}
+              value={loginSecret}
+              onChange={(e) => setLoginSecret(e.target.value)}
+              autoFocus
+              autoComplete="new-password"
+              aria-label={t("setup.ariaPassword")}
+            />
+            <input
+              type="password"
+              className="login-input"
+              placeholder={t("setup.placeholderConfirm")}
+              value={setupConfirm}
+              onChange={(e) => setSetupConfirm(e.target.value)}
+              autoComplete="new-password"
+              aria-label={t("setup.ariaConfirm")}
+            />
+            {loginError && (
+              <div className="login-error" role="alert">
+                {loginError}
+              </div>
+            )}
+            <button type="submit" className="login-btn" disabled={loginBusy}>
+              {loginBusy ? t("setup.submitting") : t("setup.submit")}
+            </button>
+            <div className="login-cli-hint">
+              <span>{t("login.forgotHint")}</span>
+              <code>{CLI_RESET_CMD}</code>
+            </div>
+          </form>
+        </div>
+      )}
+
       {needsLogin && (
         <div className="conn-overlay">
           <form className="conn-card login-form" onSubmit={(e) => void handleLogin(e)}>
@@ -338,17 +447,23 @@ function AppInner() {
               <span className="brand">rebot-teleop-interact</span>
               <LangToggle />
             </div>
-            <div className="conn-card__title">{t("login.title")}</div>
-            <div className="conn-card__hint">{t("login.hint")}</div>
+            <div className="conn-card__title">
+              {isPasswordLogin ? t("login.passwordTitle") : t("login.title")}
+            </div>
+            <div className="conn-card__hint">
+              {isPasswordLogin ? t("login.passwordHint") : t("login.hint")}
+            </div>
             <input
               type="password"
               className="login-input"
-              placeholder={t("login.placeholder")}
-              value={loginToken}
-              onChange={(e) => setLoginToken(e.target.value)}
+              placeholder={
+                isPasswordLogin ? t("login.placeholderPassword") : t("login.placeholder")
+              }
+              value={loginSecret}
+              onChange={(e) => setLoginSecret(e.target.value)}
               autoFocus
               autoComplete="current-password"
-              aria-label={t("login.ariaToken")}
+              aria-label={isPasswordLogin ? t("login.ariaPassword") : t("login.ariaToken")}
             />
             {loginError && (
               <div className="login-error" role="alert">
@@ -358,6 +473,12 @@ function AppInner() {
             <button type="submit" className="login-btn" disabled={loginBusy}>
               {loginBusy ? t("login.submitting") : t("login.submit")}
             </button>
+            {isPasswordLogin && (
+              <div className="login-cli-hint">
+                <span>{t("login.forgotHint")}</span>
+                <code>{CLI_RESET_CMD}</code>
+              </div>
+            )}
           </form>
         </div>
       )}
@@ -434,7 +555,13 @@ function AppInner() {
           connected={connected}
           snapshot={snapshot}
           onOpenDrawer={() => setDrawerOpen(true)}
-          onLogout={auth?.auth_mode === "token" && auth.authenticated ? () => void handleLogout() : undefined}
+          onLogout={
+            auth &&
+            (auth.auth_mode === "token" || auth.auth_mode === "password") &&
+            auth.authenticated
+              ? () => void handleLogout()
+              : undefined
+          }
         />
       </div>
 
@@ -454,10 +581,12 @@ function AppInner() {
 
       <DeviceDrawer
         open={drawerOpen}
+        auth={auth}
         snapshot={snapshot}
         actions={actions}
         settings={settings}
         onClose={() => setDrawerOpen(false)}
+        onAuthChange={setAuth}
         onSettingsChange={setSettings}
         onRefresh={() => void refresh()}
       />

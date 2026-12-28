@@ -15,6 +15,17 @@ export type ControllerMode =
   | "paused"
   | "released";
 
+export interface ExternalApiSummary {
+  last_catalog_sync_ts: number | null;
+  last_catalog_client: string | null;
+  last_trigger_ts: number | null;
+  last_trigger_client: string | null;
+  last_trigger_action: string | null;
+  last_trigger_status: number | null;
+  last_stop_ts: number | null;
+  last_stop_client: string | null;
+}
+
 export interface StateSnapshot {
   ts: number;
   mode: ControllerMode;
@@ -45,14 +56,28 @@ export interface StateSnapshot {
   recover_progress?: number | null;
   joint_states: Record<string, number>;
   master_joint_states?: Record<string, number> | null;
+  external_api?: ExternalApiSummary;
   last_error: string | null;
 }
 
-export type AuthMode = "open" | "token";
+export type AuthMode = "open" | "setup_required" | "password" | "token";
 
 export interface AuthStatus {
   auth_mode: AuthMode;
   authenticated: boolean;
+  setup_required: boolean;
+  password_configured: boolean;
+  env_admin_token_active: boolean;
+  trigger_key_configured: boolean;
+  trigger_key_prefix: string | null;
+  env_trigger_token_active: boolean;
+}
+
+export interface TriggerKeyCreateResponse {
+  key: string;
+  prefix: string;
+  trigger_key_configured: boolean;
+  trigger_key_prefix: string;
 }
 
 export interface ActionInvocation {

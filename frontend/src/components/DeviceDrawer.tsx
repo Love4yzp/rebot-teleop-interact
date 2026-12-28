@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
-import type { ActionMeta, SettingsState, StateSnapshot } from "../types";
+import type { ActionMeta, AuthStatus, SettingsState, StateSnapshot } from "../types";
 import { useConfirm } from "./ConfirmDialog";
 import {
   ChevronDownIcon,
@@ -12,22 +12,53 @@ import {
 } from "./Icons";
 import { useToast } from "./Toaster";
 
+const CLI_RESET_CMD = "docker exec rebot-teleop-interact python -m backend.auth_cli reset";
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fall through to legacy textarea copy */
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 interface Props {
   open: boolean;
+  auth: AuthStatus | null;
   snapshot: StateSnapshot | null;
   actions: ActionMeta[];
   settings: SettingsState;
   onClose: () => void;
+  onAuthChange: (next: AuthStatus) => void;
   onSettingsChange: (next: SettingsState) => void;
   onRefresh: () => void;
 }
 
 export function DeviceDrawer({
   open,
+  auth,
   snapshot,
   actions,
   settings,
   onClose,
+  onAuthChange,
   onSettingsChange,
   onRefresh,
 }: Props) {
@@ -36,10 +67,34 @@ export function DeviceDrawer({
   const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
   const [delayDraft, setDelayDraft] = useState(settings.auto_play_delay_s);
+  const [showPwdForm, setShowPwdForm] = useState(false);
+  const [curPwd, setCurPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [confirmPwd, setConfirmPwd] = useState("");
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [revealedKey, setRevealedKey] = useState<string | null>(null);
 
   useEffect(() => {
     setDelayDraft(settings.auto_play_delay_s);
   }, [settings.auto_play_delay_s]);
+
+  useEffect(() => {
+    if (!open) {
+      setShowPwdForm(false);
+      setCurPwd("");
+      setNewPwd("");
+      setConfirmPwd("");
+      setPwdError(null);
+      setRevealedKey(null);
+      return;
+    }
+    void api
+      .authStatus()
+      .then((status) => onAuthChange(status))
+      .catch(() => {
+        /* ignore */
+      });
+  }, [open, onAuthChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -341,6 +396,153 @@ export function DeviceDrawer({
     }
   }
 
+  async function handleCopy(text: string) {
+    const ok = await copyToClipboard(text);
+    toast.push(ok ? "ok" : "warn", ok ? t("drawer.copiedToast") : t("drawer.copyFailedToast"));
+  }
+
+  async function handleSubmitPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy || !auth) return;
+    const isInitialSetup = !auth.password_configured && !auth.env_admin_token_active;
+    if (!isInitialSetup && !curPwd.trim()) {
+      setPwdError(t("drawer.currentPasswordRequired"));
+      return;
+    }
+    if (newPwd.trim().length < 8) {
+      setPwdError(t("setup.tooShort"));
+      return;
+    }
+    if (newPwd.length > 128) {
+      setPwdError(t("setup.tooLong"));
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setPwdError(t("setup.mismatch"));
+      return;
+    }
+    setBusy(true);
+    setPwdError(null);
+    try {
+      const next = isInitialSetup
+        ? await api.setupPassword(newPwd)
+        : await api.changePassword(curPwd, newPwd);
+      onAuthChange(next);
+      setShowPwdForm(false);
+      setCurPwd("");
+      setNewPwd("");
+      setConfirmPwd("");
+      toast.push(
+        "ok",
+        isInitialSetup ? t("drawer.passwordSetToast") : t("drawer.passwordChangedToast"),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setPwdError(msg);
+      toast.push("err", t("drawer.passwordFailed", { err: msg }));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateTriggerKey() {
+    if (busy || !auth) return;
+    if (auth.trigger_key_configured) {
+      const ok = await confirm({
+        title: t("drawer.extApiRotateConfirmTitle"),
+        description: t("drawer.extApiRotateConfirmDesc", {
+          prefix: auth.trigger_key_prefix ?? "rbt_",
+        }),
+        confirmLabel: t("drawer.extApiRotateConfirmBtn"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.createTriggerKey();
+      setRevealedKey(res.key);
+      onAuthChange({
+        ...auth,
+        trigger_key_configured: true,
+        trigger_key_prefix: res.prefix,
+      });
+      toast.push("ok", t("drawer.extApiGeneratedToast"));
+    } catch (err) {
+      toast.push(
+        "err",
+        t("drawer.extApiKeyFailed", { err: err instanceof Error ? err.message : String(err) }),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRevokeTriggerKey() {
+    if (busy || !auth || !auth.trigger_key_configured) return;
+    const ok = await confirm({
+      title: t("drawer.extApiRevokeConfirmTitle"),
+      description: t("drawer.extApiRevokeConfirmDesc", {
+        prefix: auth.trigger_key_prefix ?? "rbt_",
+      }),
+      confirmLabel: t("drawer.extApiRevokeConfirmBtn"),
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const next = await api.revokeTriggerKey();
+      setRevealedKey(null);
+      onAuthChange(next);
+      toast.push("info", t("drawer.extApiRevokedToast"));
+    } catch (err) {
+      toast.push(
+        "err",
+        t("drawer.extApiKeyFailed", { err: err instanceof Error ? err.message : String(err) }),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  const nowTs = snapshot?.ts ?? Date.now() / 1000;
+  const extApi = snapshot?.external_api;
+  const authModeBadge =
+    auth?.auth_mode === "password"
+      ? t("drawer.authModePassword")
+      : auth?.auth_mode === "token"
+        ? t("drawer.authModeToken")
+        : auth?.auth_mode === "setup_required"
+          ? t("drawer.authModeSetup")
+          : t("drawer.authModeOpen");
+  const isInitialPasswordSetup = auth != null && !auth.password_configured && !auth.env_admin_token_active;
+
+  const extApiBadge = auth?.trigger_key_configured
+    ? t("drawer.extApiBadgeKey", { prefix: auth.trigger_key_prefix ?? "rbt_" })
+    : auth?.env_trigger_token_active
+      ? t("drawer.extApiBadgeEnv")
+      : auth?.auth_mode === "open"
+        ? t("drawer.extApiBadgeOpen")
+        : t("drawer.extApiBadgeUnset");
+
+  const extApiAuthSummary = auth
+    ? auth.trigger_key_configured && auth.env_trigger_token_active
+      ? t("drawer.extApiAuthBoth", { prefix: auth.trigger_key_prefix ?? "rbt_" })
+      : auth.trigger_key_configured
+        ? t("drawer.extApiAuthKeyOnly", { prefix: auth.trigger_key_prefix ?? "rbt_" })
+        : auth.env_trigger_token_active
+          ? t("drawer.extApiAuthEnvOnly")
+          : auth.auth_mode === "open"
+            ? t("drawer.extApiAuthOpen")
+            : t("drawer.extApiAuthNone")
+    : t("drawer.extApiAuthOpen");
+
+  function fmtAgo(ts: number | null | undefined): string {
+    if (ts == null || !Number.isFinite(ts)) return "0";
+    return String(Math.max(0, Math.round(nowTs - ts)));
+  }
+
   return (
     <div className="drawer-backdrop" onClick={onClose} role="presentation">
       <aside
@@ -551,6 +753,225 @@ export function DeviceDrawer({
                 : t("drawer.keyframeEditorNote", { vel: keyframeMaxVelText })}
             </p>
           </section>
+
+          {auth && (
+            <section className="drawer-sec" data-section="security">
+              <div className="drawer-sec__head">
+                <h4>{t("drawer.securityTitle")}</h4>
+                <span className="drawer-sec__sub">{authModeBadge}</span>
+              </div>
+              <p className="drawer-sec__note">
+                {auth.auth_mode === "open"
+                  ? t("drawer.securityOpenNote")
+                  : auth.auth_mode === "password"
+                    ? t("drawer.securityPasswordNote")
+                    : t("drawer.securityTokenNote")}
+              </p>
+              {auth.password_configured && auth.env_admin_token_active && (
+                <div className="drawer-badge-row">
+                  <span className="drawer-mini-badge">{t("drawer.securityEnvTokenBadge")}</span>
+                </div>
+              )}
+
+              {!showPwdForm ? (
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--block"
+                  disabled={busy}
+                  onClick={() => {
+                    setPwdError(null);
+                    setShowPwdForm(true);
+                  }}
+                >
+                  {auth.password_configured
+                    ? t("drawer.changePasswordBtn")
+                    : t("drawer.setPasswordBtn")}
+                </button>
+              ) : (
+                <form className="drawer-inline-form" onSubmit={(e) => void handleSubmitPassword(e)}>
+                  {!isInitialPasswordSetup && (
+                    <input
+                      type="password"
+                      className="drawer-input"
+                      placeholder={
+                        auth.password_configured
+                          ? t("drawer.currentPasswordPlaceholder")
+                          : t("drawer.currentTokenPlaceholder")
+                      }
+                      aria-label={t("drawer.currentPasswordAria")}
+                      autoComplete="current-password"
+                      value={curPwd}
+                      onChange={(e) => setCurPwd(e.target.value)}
+                    />
+                  )}
+                  <input
+                    type="password"
+                    className="drawer-input"
+                    placeholder={t("drawer.newPasswordPlaceholder")}
+                    aria-label={t("drawer.newPasswordAria")}
+                    autoComplete="new-password"
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                  />
+                  <input
+                    type="password"
+                    className="drawer-input"
+                    placeholder={t("drawer.confirmPasswordPlaceholder")}
+                    aria-label={t("drawer.confirmPasswordAria")}
+                    autoComplete="new-password"
+                    value={confirmPwd}
+                    onChange={(e) => setConfirmPwd(e.target.value)}
+                  />
+                  {pwdError && (
+                    <div className="login-error" role="alert">
+                      {pwdError}
+                    </div>
+                  )}
+                  <div className="drawer-inline-form__actions">
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--ghost"
+                      disabled={busy}
+                      onClick={() => {
+                        setShowPwdForm(false);
+                        setCurPwd("");
+                        setNewPwd("");
+                        setConfirmPwd("");
+                        setPwdError(null);
+                      }}
+                    >
+                      {t("common.cancel")}
+                    </button>
+                    <button type="submit" className="btn btn--sm btn--primary" disabled={busy}>
+                      {t("common.save")}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="drawer-code-block">
+                <div className="drawer-code-block__label">{t("drawer.cliResetLabel")}</div>
+                <div className="drawer-code-row">
+                  <code className="drawer-code">{CLI_RESET_CMD}</code>
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--ghost"
+                    onClick={() => void handleCopy(CLI_RESET_CMD)}
+                  >
+                    {t("common.copy")}
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {auth && (
+            <section className="drawer-sec" data-section="external-api">
+              <div className="drawer-sec__head">
+                <h4>{t("drawer.extApiTitle")}</h4>
+                <span className="drawer-sec__sub">{extApiBadge}</span>
+              </div>
+
+              <div className="drawer-code-block">
+                <div className="drawer-code-block__label">{t("drawer.extApiEndpointLabel")}</div>
+                <div className="drawer-code-row">
+                  <code className="drawer-code">{`${origin}/api/catalog`}</code>
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--ghost"
+                    onClick={() => void handleCopy(origin)}
+                  >
+                    {t("drawer.extApiCopyBase")}
+                  </button>
+                </div>
+                <div className="drawer-code-row">
+                  <code className="drawer-code">{`${origin}/api/trigger`}</code>
+                </div>
+              </div>
+
+              <div className="drawer-kv">
+                <span className="drawer-kv__label">{t("drawer.extApiAuthStatusLabel")}</span>
+                <span className="drawer-kv__val">{extApiAuthSummary}</span>
+              </div>
+
+              <div className="drawer-activity">
+                <div className="drawer-code-block__label">{t("drawer.extApiActivityLabel")}</div>
+                <div className="drawer-activity__line">
+                  {extApi?.last_catalog_sync_ts != null
+                    ? t("drawer.extApiCatalogSynced", {
+                        sec: fmtAgo(extApi.last_catalog_sync_ts),
+                        client: extApi.last_catalog_client ?? "-",
+                      })
+                    : t("drawer.extApiNoCatalog")}
+                </div>
+                <div className="drawer-activity__line">
+                  {extApi?.last_trigger_ts != null
+                    ? t("drawer.extApiLastTrigger", {
+                        action: extApi.last_trigger_action ?? "-",
+                        status: extApi.last_trigger_status ?? "-",
+                        sec: fmtAgo(extApi.last_trigger_ts),
+                        client: extApi.last_trigger_client ?? "-",
+                      })
+                    : t("drawer.extApiNoTrigger")}
+                </div>
+                {extApi?.last_stop_ts != null && (
+                  <div className="drawer-activity__line">
+                    {t("drawer.extApiLastStop", {
+                      sec: fmtAgo(extApi.last_stop_ts),
+                      client: extApi.last_stop_client ?? "-",
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {revealedKey && (
+                <div className="drawer-secret-card" role="region" aria-label={t("drawer.extApiOneTimeTitle")}>
+                  <div className="drawer-secret-card__title">{t("drawer.extApiOneTimeTitle")}</div>
+                  <code className="drawer-secret-card__key">{revealedKey}</code>
+                  <p className="drawer-sec__note">{t("drawer.extApiOneTimeHint")}</p>
+                  <div className="drawer-inline-form__actions">
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--primary"
+                      onClick={() => void handleCopy(revealedKey)}
+                    >
+                      {t("drawer.extApiCopyKey")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--ghost"
+                      onClick={() => setRevealedKey(null)}
+                    >
+                      {t("common.close")}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="drawer-inline-form__actions">
+                <button
+                  type="button"
+                  className="btn btn--sm btn--primary"
+                  disabled={busy}
+                  onClick={() => void handleCreateTriggerKey()}
+                >
+                  {auth.trigger_key_configured
+                    ? t("drawer.extApiRotateBtn")
+                    : t("drawer.extApiGenerateBtn")}
+                </button>
+                {auth.trigger_key_configured && (
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--danger-outline"
+                    disabled={busy}
+                    onClick={() => void handleRevokeTriggerKey()}
+                  >
+                    {t("drawer.extApiRevokeBtn")}
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
 
           {snapshot?.mock_mode && (
             <section className="drawer-sec">

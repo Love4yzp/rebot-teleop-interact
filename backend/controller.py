@@ -787,8 +787,35 @@ class Controller:
         # Monotonic epoch bumped on every _stop_active_locked() / pause() to drop stale frames
         self._motion_epoch: int = 0
 
+        # External Trigger API observability (in-memory summary; IP/action/status only, no secrets)
+        self._ext_api_last_catalog_sync_ts: Optional[float] = None
+        self._ext_api_last_catalog_client: Optional[str] = None
+        self._ext_api_last_trigger_ts: Optional[float] = None
+        self._ext_api_last_trigger_client: Optional[str] = None
+        self._ext_api_last_trigger_action: Optional[str] = None
+        self._ext_api_last_trigger_status: Optional[int] = None
+        self._ext_api_last_stop_ts: Optional[float] = None
+        self._ext_api_last_stop_client: Optional[str] = None
+
     def set_external_mode_provider(self, fn) -> None:
         self._external_mode_provider = fn
+
+    def record_external_catalog_sync(self, client: Optional[str]) -> None:
+        with self.lock:
+            self._ext_api_last_catalog_sync_ts = time.time()
+            self._ext_api_last_catalog_client = client
+
+    def record_external_trigger(self, client: Optional[str], action: str, status: int) -> None:
+        with self.lock:
+            self._ext_api_last_trigger_ts = time.time()
+            self._ext_api_last_trigger_client = client
+            self._ext_api_last_trigger_action = action
+            self._ext_api_last_trigger_status = int(status)
+
+    def record_external_stop(self, client: Optional[str]) -> None:
+        with self.lock:
+            self._ext_api_last_stop_ts = time.time()
+            self._ext_api_last_stop_client = client
 
     # ------------------------------------------------------------------
     # Optional cross-process hardware lock (e.g., /run/lock/lerobot-arm-demo.lock)
@@ -2848,6 +2875,16 @@ class Controller:
                     if (self.master is not None and self.last_joint_states)
                     else None
                 ),
+                "external_api": {
+                    "last_catalog_sync_ts": self._ext_api_last_catalog_sync_ts,
+                    "last_catalog_client": self._ext_api_last_catalog_client,
+                    "last_trigger_ts": self._ext_api_last_trigger_ts,
+                    "last_trigger_client": self._ext_api_last_trigger_client,
+                    "last_trigger_action": self._ext_api_last_trigger_action,
+                    "last_trigger_status": self._ext_api_last_trigger_status,
+                    "last_stop_ts": self._ext_api_last_stop_ts,
+                    "last_stop_client": self._ext_api_last_stop_client,
+                },
                 "last_error": self.last_error,
             }
 

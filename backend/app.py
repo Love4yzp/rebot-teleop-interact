@@ -23,12 +23,11 @@ from fastapi.staticfiles import StaticFiles
 
 from .auth import (
     AuthConfig,
+    AuthError,
     AuthMiddleware,
     authenticate_scope,
     build_clear_cookie_header,
     build_set_cookie_header,
-    mint_session_cookie,
-    safe_compare_secret,
 )
 from .config import Config
 from .controller import Controller, ControllerError, TriggerError
@@ -37,7 +36,9 @@ from .keyframes import KeyframeValidationError, compile_keyframes_to_frames
 from .models import (
     ActionMeta,
     ActionPatch,
+    AuthChangePasswordRequest,
     AuthLoginRequest,
+    AuthSetupRequest,
     AuthStatusResponse,
     CatalogResponse,
     CreateFromKeyframesRequest,
@@ -56,6 +57,7 @@ from .models import (
     SettingsPatch,
     SettingsState,
     StateSnapshot,
+    TriggerKeyCreateResponse,
     TriggerRequest,
     TriggerResponse,
     format_validation_error,
@@ -114,8 +116,14 @@ def build_app(cfg: Config | None = None) -> FastAPI:
     auth_cfg = AuthConfig.from_config(cfg)
     if auth_cfg.auth_mode == "open":
         log.warning(
-            "!!! AUTH DISABLED (auth_mode=open): REBOT_ADMIN_TOKEN and "
-            "REBOT_TRIGGER_TOKEN are both unset. Do NOT expose to untrusted networks."
+            "!!! AUTH DISABLED (auth_mode=open): REBOT_ADMIN_TOKEN, "
+            "REBOT_TRIGGER_TOKEN, and recordings/auth.json admin password are unset. "
+            "Do NOT expose to untrusted networks."
+        )
+    elif auth_cfg.auth_mode == "setup_required":
+        log.info(
+            "AUTH SETUP REQUIRED: REBOT_REQUIRE_AUTH=1 with no admin credential yet. "
+            "Open the web UI to set an admin password (or run: python -m backend.auth_cli set-password)."
         )
     library = ActionLibrary(cfg.recordings_dir)
     library.migrate_legacy_slots()
@@ -175,6 +183,14 @@ def build_app(cfg: Config | None = None) -> FastAPI:
                     "message": format_validation_error(exc.errors()),
                 },
             )
+        if request.url.path in ("/api/auth/setup", "/api/auth/password"):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "code": "INVALID_PASSWORD",
+                    "message": format_validation_error(exc.errors()),
+                },
+            )
         return await request_validation_exception_handler(request, exc)
 
     if auth_cfg.allowed_origins:
@@ -186,29 +202,75 @@ def build_app(cfg: Config | None = None) -> FastAPI:
             allow_headers=["*"],
         )
 
+    def _client_ip(request: Request) -> str | None:
+        return request.client.host if request.client else None
+
     # ----------------------------------------------------------------------
-    # Auth routes (public)
+    # Auth routes
     # ----------------------------------------------------------------------
 
     @app.get("/api/auth/status", response_model=AuthStatusResponse)
-    async def auth_status(request: Request):
-        if auth_cfg.auth_mode == "open":
-            return AuthStatusResponse(auth_mode="open", authenticated=True)
+    async def auth_status(request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
         role, _source = authenticate_scope(request.scope, auth_cfg)
-        return AuthStatusResponse(auth_mode="token", authenticated=(role == "admin"))
+        return AuthStatusResponse(**auth_cfg.status_dict(authenticated=(role == "admin")))
+
+    @app.post("/api/auth/setup", response_model=AuthStatusResponse)
+    async def auth_setup(request: Request, body: AuthSetupRequest):
+        try:
+            status_dict, cookie_val = await run_in_threadpool(
+                auth_cfg.setup_password, body.password
+            )
+        except AuthError as e:
+            return JSONResponse(
+                status_code=e.status_code,
+                content={"code": e.code, "message": e.message},
+                headers={"Cache-Control": "no-store"},
+            )
+        secure = request.url.scheme == "https"
+        resp = JSONResponse(status_code=200, content=status_dict)
+        resp.headers["Set-Cookie"] = build_set_cookie_header(
+            cookie_val, auth_cfg.cookie_ttl_s, secure=secure
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.post("/api/auth/login", response_model=AuthStatusResponse)
     async def auth_login(request: Request, body: AuthLoginRequest):
-        if not auth_cfg.admin_token or not safe_compare_secret(body.token, auth_cfg.admin_token):
+        client_ip = _client_ip(request) or "unknown"
+        allowed, retry_after = auth_cfg.rate_limiter.check(client_ip)
+        if not allowed:
+            return JSONResponse(
+                status_code=429,
+                content={"code": "RATE_LIMITED", "message": "登录尝试过于频繁，请稍后再试"},
+                headers={
+                    "Retry-After": str(retry_after),
+                    "Cache-Control": "no-store",
+                },
+            )
+
+        secret = body.password if body.password is not None else body.token
+        mode = auth_cfg.auth_mode
+        ok = (
+            bool(secret)
+            and mode in ("password", "token")
+            and await run_in_threadpool(auth_cfg.verify_admin_credential, secret)
+        )
+        if not ok:
+            auth_cfg.rate_limiter.record_failure(client_ip)
+            msg = "管理员密码无效" if mode == "password" else "管理员令牌无效"
             return JSONResponse(
                 status_code=401,
-                content={"code": "UNAUTHORIZED", "message": "管理员令牌无效"},
+                content={"code": "UNAUTHORIZED", "message": msg},
+                headers={"Cache-Control": "no-store"},
             )
-        cookie_val = mint_session_cookie(auth_cfg.admin_token, auth_cfg.cookie_ttl_s)
+
+        auth_cfg.rate_limiter.clear(client_ip)
+        cookie_val = auth_cfg.mint_cookie()
         secure = request.url.scheme == "https"
         resp = JSONResponse(
             status_code=200,
-            content={"auth_mode": "token", "authenticated": True},
+            content=auth_cfg.status_dict(authenticated=True),
         )
         resp.headers["Set-Cookie"] = build_set_cookie_header(
             cookie_val, auth_cfg.cookie_ttl_s, secure=secure
@@ -224,21 +286,63 @@ def build_app(cfg: Config | None = None) -> FastAPI:
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
+    @app.post("/api/auth/password", response_model=AuthStatusResponse)
+    async def auth_change_password(request: Request, body: AuthChangePasswordRequest):
+        try:
+            status_dict, cookie_val = await run_in_threadpool(
+                auth_cfg.change_password,
+                body.current_password,
+                body.new_password,
+            )
+        except AuthError as e:
+            return JSONResponse(
+                status_code=e.status_code,
+                content={"code": e.code, "message": e.message},
+                headers={"Cache-Control": "no-store"},
+            )
+        secure = request.url.scheme == "https"
+        resp = JSONResponse(status_code=200, content=status_dict)
+        resp.headers["Set-Cookie"] = build_set_cookie_header(
+            cookie_val, auth_cfg.cookie_ttl_s, secure=secure
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/auth/trigger-key", response_model=TriggerKeyCreateResponse)
+    async def auth_create_trigger_key(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        key, prefix = await run_in_threadpool(auth_cfg.create_trigger_key)
+        return TriggerKeyCreateResponse(
+            key=key,
+            prefix=prefix,
+            trigger_key_configured=True,
+            trigger_key_prefix=prefix,
+        )
+
+    @app.delete("/api/auth/trigger-key", response_model=AuthStatusResponse)
+    async def auth_revoke_trigger_key(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        status_dict = await run_in_threadpool(auth_cfg.revoke_trigger_key)
+        return AuthStatusResponse(**status_dict)
+
     # ----------------------------------------------------------------------
     # Showroom trigger & run status routes (trigger token allowed)
     # ----------------------------------------------------------------------
 
     @app.post("/api/trigger", status_code=202, response_model=TriggerResponse)
-    async def trigger(req: TriggerRequest):
+    async def trigger(request: Request, req: TriggerRequest):
+        client_ip = _client_ip(request)
         try:
             run, deduplicated = await run_in_threadpool(
                 controller.trigger_action, req.action, req.request_id
             )
         except TriggerError as e:
+            controller.record_external_trigger(client_ip, req.action, e.status_code)
             return JSONResponse(
                 status_code=e.status_code,
                 content={"code": e.code, "message": e.message},
             )
+        controller.record_external_trigger(client_ip, req.action, 202)
         return TriggerResponse(
             run_id=run["run_id"],
             status=run["status"],
@@ -258,6 +362,7 @@ def build_app(cfg: Config | None = None) -> FastAPI:
 
     @app.get("/api/catalog", response_model=CatalogResponse)
     async def get_catalog(request: Request, response: Response):
+        controller.record_external_catalog_sync(_client_ip(request))
         payload = await run_in_threadpool(library.catalog)
         revision = payload["revision"]
         etag = f'"{revision}"'
@@ -340,7 +445,8 @@ def build_app(cfg: Config | None = None) -> FastAPI:
         return StateSnapshot(**controller.snapshot())
 
     @app.post("/api/actions/stop", response_model=StateSnapshot)
-    async def stop_play():
+    async def stop_play(request: Request):
+        controller.record_external_stop(_client_ip(request))
         controller.stop_playback()
         return StateSnapshot(**controller.snapshot())
 

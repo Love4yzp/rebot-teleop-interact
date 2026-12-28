@@ -841,3 +841,84 @@ def test_e2e_keyframe_editor_slave_only_author_save_and_play(browser, tmp_path: 
             assert page_errors == []
         finally:
             ctx.close()
+
+
+def test_e2e_first_run_password_setup_and_external_api_panel(browser, tmp_path: Path) -> None:
+    """First-run browser password setup -> logout -> password sign-in -> generate trigger key & observe live external heartbeat."""
+    cfg = _make_e2e_cfg(
+        tmp_path,
+        require_auth=True,
+        admin_token=None,
+        trigger_token=None,
+        mock_slave=True,
+        mock_master=False,
+    )
+    aid = _seed_action(cfg.recordings_dir, "欢迎挥手", duration_s=0.35)
+    ActionLibrary(cfg.recordings_dir).update(aid, key="wave")
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            # 1. First-run setup overlay appears
+            page.get_by_text("首次使用 · 设置管理员密码", exact=True).wait_for(timeout=5000)
+            page.get_by_label("新管理员密码").fill("ShowroomPass2026")
+            page.get_by_label("确认管理员密码").fill("ShowroomPass2026")
+            page.get_by_role("button", name="设置密码并进入", exact=True).click()
+
+            # Automatically enters console
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=6000)
+
+            # 2. Sign out -> password login screen -> sign back in with password
+            page.get_by_role("button", name="退出", exact=True).click()
+            page.get_by_text("管理员登录", exact=True).wait_for(timeout=5000)
+            page.get_by_label("管理员密码").fill("ShowroomPass2026")
+            page.get_by_role("button", name="登录", exact=True).click()
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=6000)
+
+            # 3. Open DeviceDrawer -> verify Security & External Trigger API sections
+            page.get_by_role("button", name="设备与设置").click()
+            drawer = page.get_by_role("dialog", name="设备控制与设置")
+            drawer.wait_for(timeout=3000)
+
+            sec_section = drawer.locator('section[data-section="security"]')
+            sec_section.get_by_text("密码保护", exact=True).wait_for(timeout=3000)
+            sec_section.get_by_text("python -m backend.auth_cli reset").wait_for(timeout=3000)
+
+            ext_section = drawer.locator('section[data-section="external-api"]')
+            ext_section.get_by_role("button", name="生成外部接入码", exact=True).click()
+            key_el = ext_section.locator(".drawer-secret-card__key")
+            key_el.wait_for(timeout=5000)
+            trigger_key = key_el.inner_text().strip()
+            assert trigger_key.startswith("rbt_")
+
+            # 4. Call /api/catalog and /api/trigger from an external HTTP client using the generated key
+            req_cat = urllib.request.Request(
+                f"{base_url}/api/catalog",
+                headers={"Authorization": f"Bearer {trigger_key}"},
+            )
+            with urllib.request.urlopen(req_cat, timeout=5.0) as resp:
+                assert resp.status == 200
+
+            req_trig = urllib.request.Request(
+                f"{base_url}/api/trigger",
+                data=json.dumps({"action": "wave", "request_id": "e2e-ext-1"}).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {trigger_key}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req_trig, timeout=5.0) as resp:
+                assert resp.status == 202
+
+            # 5. Live external activity updates inside DeviceDrawer via /ws
+            ext_section.locator(".drawer-activity").get_by_text("同步目录").wait_for(timeout=5000)
+            ext_section.locator(".drawer-activity").get_by_text("wave (202)").wait_for(timeout=5000)
+
+            # 6. Revoke trigger key via UI
+            ext_section.get_by_role("button", name="撤销接入码", exact=True).click()
+            page.get_by_role("alertdialog").get_by_role("button", name="确认撤销", exact=True).click()
+            ext_section.get_by_text("未配置密钥", exact=True).wait_for(timeout=5000)
+            assert page_errors == []
+        finally:
+            ctx.close()

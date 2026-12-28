@@ -203,6 +203,7 @@ def test_a01_route_enumeration_auth_matrix(tmp_path: Path):
     """A01: Enumerate app.routes; every non-public route requires auth and only 5 allow trigger token."""
     expected_public = {
         ("GET", "/api/health"),
+        ("POST", "/api/auth/setup"),
         ("POST", "/api/auth/login"),
         ("POST", "/api/auth/logout"),
         ("GET", "/api/auth/status"),
@@ -215,6 +216,9 @@ def test_a01_route_enumeration_auth_matrix(tmp_path: Path):
         ("GET", "/api/catalog"),
     }
     expected_admin = {
+        ("POST", "/api/auth/password"),
+        ("POST", "/api/auth/trigger-key"),
+        ("DELETE", "/api/auth/trigger-key"),
         ("GET", "/api/actions"),
         ("POST", "/api/actions/record/start"),
         ("POST", "/api/actions/record/stop"),
@@ -280,10 +284,18 @@ def test_a01_route_enumeration_auth_matrix(tmp_path: Path):
     with TestClient(app) as client:
         for method, route_path in sorted(expected_public):
             url = _fill_path(route_path)
-            kw = {"json": {"token": "wrong"}} if route_path == "/api/auth/login" else {}
+            if route_path == "/api/auth/login":
+                kw = {"json": {"token": "wrong"}}
+            elif route_path == "/api/auth/setup":
+                kw = {"json": {"password": "setup_password_123"}}
+            else:
+                kw = {}
             r = client.request(method, url, **kw)
             assert r.status_code != 403, f"public route {method} {route_path} unexpectedly 403"
-            if route_path != "/api/auth/login":
+            if route_path == "/api/auth/setup":
+                assert r.status_code == 409, f"setup when configured got {r.status_code}"
+                assert r.json()["code"] == "ALREADY_CONFIGURED"
+            elif route_path != "/api/auth/login":
                 assert r.status_code == 200, f"public route {method} {route_path} got {r.status_code}"
 
         for method, route_path in sorted(expected_trigger):
@@ -353,7 +365,15 @@ def test_a03_token_combinations_and_validation(tmp_path: Path, caplog):
         open_app = build_app(_make_cfg(tmp_path, admin_token=None, trigger_token=None))
     assert any("AUTH DISABLED" in rec.message for rec in caplog.records)
     with TestClient(open_app) as c:
-        assert c.get("/api/auth/status").json() == {"auth_mode": "open", "authenticated": True}
+        st = c.get("/api/auth/status").json()
+        assert st["auth_mode"] == "open"
+        assert st["authenticated"] is True
+        assert st["setup_required"] is False
+        assert st["password_configured"] is False
+        assert st["env_admin_token_active"] is False
+        assert st["trigger_key_configured"] is False
+        assert st["trigger_key_prefix"] is None
+        assert st["env_trigger_token_active"] is False
         assert c.get("/api/actions").status_code == 200
 
     # 2. Whitespace treated as unset
@@ -364,7 +384,10 @@ def test_a03_token_combinations_and_validation(tmp_path: Path, caplog):
     # 3. Only trigger token set -> trigger routes pass, admin routes 403
     tr_app = build_app(_make_cfg(tmp_path, admin_token=None, trigger_token=TRIGGER_TOKEN))
     with TestClient(tr_app) as c:
-        assert c.get("/api/auth/status").json() == {"auth_mode": "token", "authenticated": False}
+        st_tr = c.get("/api/auth/status").json()
+        assert st_tr["auth_mode"] == "token"
+        assert st_tr["authenticated"] is False
+        assert st_tr["env_trigger_token_active"] is True
         assert c.get("/api/state").status_code == 401
         assert c.get("/api/state", headers={"Authorization": f"Bearer {TRIGGER_TOKEN}"}).status_code == 200
         assert c.get("/api/actions", headers={"Authorization": f"Bearer {TRIGGER_TOKEN}"}).status_code == 403
@@ -380,11 +403,23 @@ def test_a03_token_combinations_and_validation(tmp_path: Path, caplog):
     with pytest.raises(ValueError, match="equal"):
         build_app(_make_cfg(tmp_path, admin_token="same", trigger_token="same"))
 
-    # 6. REBOT_REQUIRE_AUTH=1 without admin rejected (including blank)
-    with pytest.raises(ValueError, match="REBOT_REQUIRE_AUTH"):
-        build_app(_make_cfg(tmp_path, admin_token=None, trigger_token=TRIGGER_TOKEN, require_auth=True))
-    with pytest.raises(ValueError, match="REBOT_REQUIRE_AUTH"):
-        build_app(_make_cfg(tmp_path, admin_token="   ", trigger_token=None, require_auth=True))
+    # 6. REBOT_REQUIRE_AUTH=1 without env admin token and without auth.json enters setup_required (strict 401)
+    for cfg_setup in (
+        _make_cfg(tmp_path / "setup1", admin_token=None, trigger_token=TRIGGER_TOKEN, require_auth=True),
+        _make_cfg(tmp_path / "setup2", admin_token="   ", trigger_token=None, require_auth=True),
+    ):
+        setup_app = build_app(cfg_setup)
+        with TestClient(setup_app) as c:
+            st_setup = c.get("/api/auth/status").json()
+            assert st_setup["auth_mode"] == "setup_required"
+            assert st_setup["setup_required"] is True
+            assert st_setup["authenticated"] is False
+            assert c.get("/api/health").status_code == 200
+            assert c.get("/api/state").status_code == 401
+            assert c.get("/api/actions").status_code == 401
+            with pytest.raises(Exception):
+                with c.websocket_connect("/ws") as ws:
+                    ws.receive_json()
 
     # 7. Non-ASCII configured tokens rejected clearly at startup
     with pytest.raises(ValueError, match="ASCII"):
@@ -433,7 +468,8 @@ def test_a04_cookie_hmac_tamper_expire_rotate_logout(tmp_path: Path):
 
         cookie_val = client.cookies.get(auth_mod.COOKIE_NAME)
         assert cookie_val and ADMIN_TOKEN not in cookie_val
-        assert client.get("/api/auth/status").json() == {"auth_mode": "token", "authenticated": True}
+        st_auth = client.get("/api/auth/status").json()
+        assert st_auth["auth_mode"] == "token" and st_auth["authenticated"] is True
         assert client.get("/api/actions").status_code == 200
 
         # Tamper signature

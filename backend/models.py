@@ -119,7 +119,7 @@ TransitionKind = Literal["to_action", "to_follow", "to_record", "to_home", "to_p
 RecoverPhase = Literal["homing", "handshake"]
 RunStatus = Literal["running", "completed", "stopped", "failed"]
 RunPhase = Literal["homing_start", "approach", "playing", "homing_end"]
-AuthMode = Literal["open", "token"]
+AuthMode = Literal["open", "setup_required", "password", "token"]
 ControllerMode = Literal[
     "offline",
     "standby",
@@ -204,13 +204,51 @@ class TriggerRequest(BaseModel):
     request_id: str = Field(..., min_length=1, max_length=64)
 
 
+class AuthSetupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(..., min_length=1, max_length=256)
+
+
 class AuthLoginRequest(BaseModel):
-    token: str = Field(..., min_length=1)
+    password: Optional[str] = None
+    token: Optional[str] = None
+
+
+class AuthChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=1, max_length=256)
 
 
 class AuthStatusResponse(BaseModel):
     auth_mode: AuthMode
     authenticated: bool
+    setup_required: bool = False
+    password_configured: bool = False
+    env_admin_token_active: bool = False
+    trigger_key_configured: bool = False
+    trigger_key_prefix: Optional[str] = None
+    env_trigger_token_active: bool = False
+
+
+class TriggerKeyCreateResponse(BaseModel):
+    key: str
+    prefix: str
+    trigger_key_configured: bool = True
+    trigger_key_prefix: str
+
+
+class ExternalApiSummary(BaseModel):
+    last_catalog_sync_ts: Optional[float] = None
+    last_catalog_client: Optional[str] = None
+    last_trigger_ts: Optional[float] = None
+    last_trigger_client: Optional[str] = None
+    last_trigger_action: Optional[str] = None
+    last_trigger_status: Optional[int] = None
+    last_stop_ts: Optional[float] = None
+    last_stop_client: Optional[str] = None
 
 
 class TriggerResponse(BaseModel):
@@ -326,6 +364,7 @@ class StateSnapshot(BaseModel):
     recover_progress: Optional[float] = None
     joint_states: dict = Field(default_factory=dict)
     master_joint_states: Optional[dict] = None
+    external_api: ExternalApiSummary = Field(default_factory=ExternalApiSummary)
     last_error: Optional[str] = None
 
 

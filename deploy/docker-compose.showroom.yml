@@ -1,6 +1,13 @@
 # Showroom override for deploy/docker-compose.yml
 #
-# Usage:
+# Usage (Option A — first-run browser password setup, recommended):
+#   Leave REBOT_ADMIN_TOKEN and REBOT_TRIGGER_TOKEN empty. On first visit, the
+#   web UI prompts to create an admin password (scrypt hash persisted in
+#   recordings/auth.json), and an External Trigger API key can be generated in
+#   Device & Settings. Forgot password hot-reset (no container restart):
+#     docker exec rebot-teleop-interact python -m backend.auth_cli reset
+#
+# Usage (Option B — headless / automated env token injection):
 #   SLAVE_PORT=/dev/serial/by-id/<your-b601-dm> \
 #   REBOT_ADMIN_TOKEN=<admin-token> \
 #   REBOT_TRIGGER_TOKEN=<trigger-token> \
@@ -10,8 +17,8 @@
 #   - nice -10 scheduling priority (requires SYS_NICE capability)
 #   - pinned slave serial port (no fallback serial scanning)
 #   - leader arm disabled by default (MASTER_PORT=none)
-#   - mandatory bearer/cookie authentication (REBOT_REQUIRE_AUTH=1)
-#   - boot auto-play disabled so headless triggers never hit permanent ARM_BUSY
+#   - mandatory authentication (REBOT_REQUIRE_AUTH=1; enters setup_required if no admin secret yet)
+#   - boot auto-play disabled so external triggers never hit permanent ARM_BUSY
 #   - host backend/ is NOT bind-mounted over the image code (requires Docker Compose >= v2.24.4 for !override)
 
 services:
@@ -39,8 +46,8 @@ services:
       SLAVE_PORT: "${SLAVE_PORT:?SLAVE_PORT must be pinned to /dev/serial/by-id/...}"
       MASTER_PORT: "${MASTER_PORT:-none}"
       REBOT_REQUIRE_AUTH: "1"
-      REBOT_ADMIN_TOKEN: "${REBOT_ADMIN_TOKEN:?REBOT_ADMIN_TOKEN is required}"
-      REBOT_TRIGGER_TOKEN: "${REBOT_TRIGGER_TOKEN:?REBOT_TRIGGER_TOKEN is required}"
+      REBOT_ADMIN_TOKEN: "${REBOT_ADMIN_TOKEN:-}"
+      REBOT_TRIGGER_TOKEN: "${REBOT_TRIGGER_TOKEN:-}"
       REBOT_ALLOWED_ORIGINS: "${REBOT_ALLOWED_ORIGINS:-}"
       REBOT_AUTO_PLAY_ACTION: ""
       REBOT_DISABLE_AUTO_PLAY: "1"

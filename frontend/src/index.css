@@ -1790,6 +1790,135 @@ input {
     grid-template-columns: 1fr 1fr;
     gap: 8px;
   }
+  .drawer-badge-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .drawer-mini-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-family: var(--font-mono);
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: var(--accent-standby);
+  }
+  .drawer-inline-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .drawer-inline-form__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .drawer-input {
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: 5px;
+    border: 1px solid var(--border-hover);
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    outline: none;
+  }
+  .drawer-input:focus {
+    border-color: var(--accent-standby);
+  }
+  .drawer-code-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .drawer-code-block__label {
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .drawer-code-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 5px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+  .drawer-code {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text);
+    word-break: break-all;
+    user-select: all;
+  }
+  .drawer-kv {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 12px;
+  }
+  .drawer-kv__label {
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .drawer-kv__val {
+    color: var(--text);
+    line-height: 1.45;
+  }
+  .drawer-activity {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 5px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  .drawer-activity__line {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-dim);
+    word-break: break-word;
+  }
+  .drawer-secret-card {
+    padding: 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(34, 197, 94, 0.45);
+    background: rgba(34, 197, 94, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .drawer-secret-card__title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #86efac;
+  }
+  .drawer-secret-card__key {
+    display: block;
+    padding: 7px 9px;
+    border-radius: 4px;
+    background: var(--bg);
+    border: 1px solid var(--border-hover);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text);
+    word-break: break-all;
+    user-select: all;
+  }
+  .btn--xs {
+    padding: 3px 8px;
+    font-size: 11px;
+    min-height: 24px;
+    flex-shrink: 0;
+  }
 
   /* ── In-App Confirm Modal ─────────────────────────── */
   .modal-backdrop {
@@ -2048,6 +2177,29 @@ input {
   .login-btn:disabled {
     opacity: 0.6;
     cursor: default;
+  }
+  .login-cli-hint {
+    margin-top: 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    text-align: left;
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .login-cli-hint code {
+    display: block;
+    padding: 6px 8px;
+    border-radius: 4px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text);
+    word-break: break-all;
+    user-select: all;
   }
   .key-badge {
     font-size: 10px;
