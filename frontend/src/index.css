@@ -823,10 +823,22 @@ input {
     width: 100%;
     max-width: 380px;
   }
+  .ext-modes__head {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
   .ext-modes__title {
     font-size: 12px;
     font-weight: 600;
     color: var(--text-dim);
+  }
+  .ext-modes__sub {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-dim);
+    opacity: 0.85;
   }
   .ext-modes__list {
     display: flex;
@@ -2232,6 +2244,17 @@ input {
     font-size: 10px;
     color: var(--text-dim);
     letter-spacing: 0.02em;
+  }
+  .rec-row__field-label--row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .rec-row__field-count {
+    font-size: 10px;
+    color: var(--text-dim);
+    opacity: 0.85;
   }
   .rec-row__setup-input {
     background: var(--bg);

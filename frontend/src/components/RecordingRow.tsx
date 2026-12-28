@@ -29,6 +29,13 @@ interface Props {
   onPlayed?: () => void;
 }
 
+const ACTION_KEY_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const MAX_KEY_LEN = 32;
+const MAX_PHRASES_COUNT = 10;
+const MAX_OBJECTS_COUNT = 20;
+const MAX_TERM_LEN = 32;
+const MAX_START_LEN = 60;
+
 function parseLines(raw: string): string[] {
   return raw
     .split(/\r?\n/)
@@ -232,9 +239,48 @@ export function RecordingRow({
       closeSetup();
       return;
     }
-    if (patch.invocation && patch.invocation.phrases.length === 0) {
-      setFormError(t("row.fieldPhrasesRequired"));
+    if (patch.key !== undefined && patch.key !== null && !ACTION_KEY_RE.test(patch.key)) {
+      setFormError(t("row.fieldKeyInvalid"));
       return;
+    }
+    if (patch.invocation) {
+      const { phrases, objects, start } = patch.invocation;
+      if (phrases.length === 0) {
+        setFormError(t("row.fieldPhrasesRequired"));
+        return;
+      }
+      if (phrases.length > MAX_PHRASES_COUNT) {
+        setFormError(t("row.fieldPhrasesMaxCount", { count: phrases.length }));
+        return;
+      }
+      const longPhraseIdx = phrases.findIndex((p) => p.length > MAX_TERM_LEN);
+      if (longPhraseIdx !== -1) {
+        setFormError(
+          t("row.fieldPhrasesMaxLen", {
+            index: longPhraseIdx + 1,
+            len: phrases[longPhraseIdx].length,
+          }),
+        );
+        return;
+      }
+      if (objects.length > MAX_OBJECTS_COUNT) {
+        setFormError(t("row.fieldObjectsMaxCount", { count: objects.length }));
+        return;
+      }
+      const longObjIdx = objects.findIndex((o) => o.length > MAX_TERM_LEN);
+      if (longObjIdx !== -1) {
+        setFormError(
+          t("row.fieldObjectsMaxLen", {
+            index: longObjIdx + 1,
+            len: objects[longObjIdx].length,
+          }),
+        );
+        return;
+      }
+      if (start.length > MAX_START_LEN) {
+        setFormError(t("row.fieldStartMaxLen", { len: start.length }));
+        return;
+      }
     }
     const nextKey = patch.key !== undefined ? patch.key : syncedAction.key;
     setSavingSetup(true);
@@ -424,6 +470,7 @@ export function RecordingRow({
               <input
                 ref={keyInputRef}
                 className="rec-row__setup-input mono"
+                maxLength={MAX_KEY_LEN}
                 placeholder={t("row.fieldKeyPlaceholder")}
                 value={keyDraft}
                 onChange={(e) => setKeyDraft(e.target.value)}
@@ -459,9 +506,15 @@ export function RecordingRow({
               />
             </label>
             <label className="rec-row__field">
-              <span className="rec-row__field-label">{t("row.fieldStart")}</span>
+              <span className="rec-row__field-label rec-row__field-label--row">
+                <span>{t("row.fieldStart")}</span>
+                <span className="rec-row__field-count mono">
+                  ({startDraft.trim().length}/{MAX_START_LEN})
+                </span>
+              </span>
               <input
                 className="rec-row__setup-input"
+                maxLength={MAX_START_LEN}
                 placeholder={t("row.fieldStartPlaceholder")}
                 value={startDraft}
                 onChange={(e) => setStartDraft(e.target.value)}

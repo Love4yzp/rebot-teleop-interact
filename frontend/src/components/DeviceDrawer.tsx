@@ -672,15 +672,16 @@ export function DeviceDrawer({
                 <div className="delay-row">
                   <span>{t("drawer.autoPlayDelay")}</span>
                   <span className="mono">
-                    {t("common.seconds", { count: delayDraft.toFixed(0) })}
+                    {t("common.seconds", { count: delayDraft.toFixed(0) })} ·{" "}
+                    {t("drawer.autoPlayDelayRange")}
                   </span>
                 </div>
                 <input
                   type="range"
                   min={1}
-                  max={15}
+                  max={30}
                   step={1}
-                  value={Math.round(delayDraft)}
+                  value={Math.min(30, Math.max(1, Math.round(delayDraft)))}
                   onChange={(e) => setDelayDraft(Number(e.target.value))}
                   onMouseUp={() => void handleCommitDelay(delayDraft)}
                   onTouchEnd={() => void handleCommitDelay(delayDraft)}
@@ -793,6 +794,8 @@ export function DeviceDrawer({
                     <input
                       type="password"
                       className="drawer-input"
+                      minLength={1}
+                      maxLength={256}
                       placeholder={
                         auth.password_configured
                           ? t("drawer.currentPasswordPlaceholder")
@@ -807,6 +810,8 @@ export function DeviceDrawer({
                   <input
                     type="password"
                     className="drawer-input"
+                    minLength={8}
+                    maxLength={128}
                     placeholder={t("drawer.newPasswordPlaceholder")}
                     aria-label={t("drawer.newPasswordAria")}
                     autoComplete="new-password"
@@ -816,12 +821,15 @@ export function DeviceDrawer({
                   <input
                     type="password"
                     className="drawer-input"
+                    minLength={8}
+                    maxLength={128}
                     placeholder={t("drawer.confirmPasswordPlaceholder")}
                     aria-label={t("drawer.confirmPasswordAria")}
                     autoComplete="new-password"
                     value={confirmPwd}
                     onChange={(e) => setConfirmPwd(e.target.value)}
                   />
+                  <p className="drawer-sec__note">{t("drawer.passwordRuleHint")}</p>
                   {pwdError && (
                     <div className="login-error" role="alert">
                       {pwdError}
@@ -871,6 +879,7 @@ export function DeviceDrawer({
                 <h4>{t("drawer.extApiTitle")}</h4>
                 <span className="drawer-sec__sub">{extApiBadge}</span>
               </div>
+              <p className="drawer-sec__note">{t("drawer.extApiDesc")}</p>
 
               <div className="drawer-code-block">
                 <div className="drawer-code-block__label">{t("drawer.extApiEndpointLabel")}</div>

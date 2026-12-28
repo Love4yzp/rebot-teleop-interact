@@ -938,7 +938,10 @@ function WorkspaceStage({
 
         {externalModes.length > 0 && (
           <div className="ext-modes">
-            <div className="ext-modes__title">{t("workspace.extSectionTitle")}</div>
+            <div className="ext-modes__head">
+              <div className="ext-modes__title">{t("workspace.extSectionTitle")}</div>
+              <p className="ext-modes__sub">{t("workspace.extSectionDesc")}</p>
+            </div>
             <div className="ext-modes__list">
               {externalModes.map((m) => (
                 <div key={m.id} className="ext-mode-card">
