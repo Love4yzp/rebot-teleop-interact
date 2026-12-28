@@ -39,8 +39,13 @@ async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
+export type DrawerTab = "device" | "external" | "system";
+
+const DRAWER_TABS: readonly DrawerTab[] = ["device", "external", "system"];
+
 interface Props {
   open: boolean;
+  initialTab?: DrawerTab;
   auth: AuthStatus | null;
   snapshot: StateSnapshot | null;
   actions: ActionMeta[];
@@ -49,10 +54,12 @@ interface Props {
   onAuthChange: (next: AuthStatus) => void;
   onSettingsChange: (next: SettingsState) => void;
   onRefresh: () => void;
+  onLogout?: () => void;
 }
 
 export function DeviceDrawer({
   open,
+  initialTab = "device",
   auth,
   snapshot,
   actions,
@@ -61,10 +68,12 @@ export function DeviceDrawer({
   onAuthChange,
   onSettingsChange,
   onRefresh,
+  onLogout,
 }: Props) {
   const { t } = useI18n();
   const toast = useToast();
   const confirm = useConfirm();
+  const [activeTab, setActiveTab] = useState<DrawerTab>(initialTab);
   const [busy, setBusy] = useState(false);
   const [delayDraft, setDelayDraft] = useState(settings.auto_play_delay_s);
   const [showPwdForm, setShowPwdForm] = useState(false);
@@ -73,6 +82,12 @@ export function DeviceDrawer({
   const [confirmPwd, setConfirmPwd] = useState("");
   const [pwdError, setPwdError] = useState<string | null>(null);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setActiveTab(initialTab);
+    }
+  }, [open, initialTab]);
 
   useEffect(() => {
     setDelayDraft(settings.auto_play_delay_s);
@@ -543,6 +558,23 @@ export function DeviceDrawer({
     return String(Math.max(0, Math.round(nowTs - ts)));
   }
 
+  const tabLabels: Record<DrawerTab, string> = {
+    device: t("drawer.tabDevice"),
+    external: t("drawer.tabExternal"),
+    system: t("drawer.tabSystem"),
+  };
+
+  function handleTabKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    const idx = DRAWER_TABS.indexOf(activeTab);
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      setActiveTab(DRAWER_TABS[(idx + 1) % DRAWER_TABS.length]);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      setActiveTab(DRAWER_TABS[(idx - 1 + DRAWER_TABS.length) % DRAWER_TABS.length]);
+    }
+  }
+
   return (
     <div className="drawer-backdrop" onClick={onClose} role="presentation">
       <aside
@@ -564,453 +596,527 @@ export function DeviceDrawer({
           </button>
         </div>
 
-        <div className="drawer__body">
-          <section className="drawer-sec">
-            <div className="drawer-sec__head">
-              <h4>{t("drawer.maintTitle")}</h4>
-              <span className="drawer-sec__sub">
-                {slaveOn
-                  ? snapshot?.slave_torque_enabled
-                    ? t("drawer.torqueOn")
-                    : t("drawer.torqueOff")
-                  : t("drawer.slaveOffline")}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="drawer-action"
-              disabled={busy || !canHomeDisable}
-              onClick={() => void handleHomeDisable()}
-            >
-              <span>{t("drawer.homeDisable")}</span>
-              <span className="drawer-action__hint">
-                {snapshot?.slave_torque_enabled
-                  ? t("drawer.homeDisableHintOn")
-                  : t("drawer.homeDisableHintOff")}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="drawer-action"
-              disabled={busy || !canRecover}
-              onClick={() => void handleRecover()}
-            >
-              <span>{t("drawer.recover")}</span>
-              <span className="drawer-action__hint">{t("drawer.recoverHint")}</span>
-            </button>
-            <button
-              type="button"
-              className="drawer-action"
-              disabled={busy || !snapshot || isPaused}
-              onClick={() => void handleOwnership()}
-            >
-              <span>
-                {isReleased
-                  ? snapshot?.active_external_mode_id
-                    ? t("drawer.stopExternalAndReclaim")
-                    : t("drawer.reclaimSerial")
-                  : t("drawer.releaseSerial")}
-              </span>
-              <span className="drawer-action__hint">
-                {isReleased ? t("drawer.reclaimHint") : t("drawer.releaseHint")}
-              </span>
-            </button>
-          </section>
-
-          <section className="drawer-sec">
-            <div className="drawer-sec__head">
-              <h4>{t("drawer.autoPlayTitle")}</h4>
+        <div
+          className="drawer-tabs"
+          role="tablist"
+          aria-label={t("drawer.tabsAria")}
+          onKeyDown={handleTabKeyDown}
+        >
+          {DRAWER_TABS.map((tab) => {
+            const isSelected = activeTab === tab;
+            return (
               <button
+                key={tab}
+                id={`drawer-tab-${tab}`}
                 type="button"
-                className={`toggle-pill${settings.auto_play_enabled ? " is-on" : ""}`}
-                disabled={validAutoActions.length === 0}
-                onClick={() => void handleToggleAutoMaster()}
+                role="tab"
+                aria-selected={isSelected}
+                aria-controls={`drawer-panel-${tab}`}
+                tabIndex={isSelected ? 0 : -1}
+                className={`drawer-tab${isSelected ? " is-active" : ""}`}
+                onClick={() => setActiveTab(tab)}
               >
-                {settings.auto_play_enabled ? t("drawer.enabled") : t("drawer.disabled")}
+                {tabLabels[tab]}
               </button>
-            </div>
-            {validAutoActions.length === 0 ? (
-              <p className="drawer-sec__note">{t("drawer.autoPlayEmpty")}</p>
-            ) : (
-              <>
-                <div className="auto-list">
-                  {validAutoActions.map((a, i) => (
-                    <div key={a.id} className="auto-list__item">
-                      <span className="auto-list__idx">{i + 1}</span>
-                      <span className="auto-list__name">{a.name}</span>
-                      <div className="auto-list__ops">
-                        <button
-                          type="button"
-                          className="mini-icon-btn"
-                          disabled={i === 0}
-                          onClick={() => void handleMoveAutoItem(i, -1)}
-                          aria-label={t("drawer.moveUpAria")}
-                        >
-                          <ChevronUpIcon size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="mini-icon-btn"
-                          disabled={i === validAutoActions.length - 1}
-                          onClick={() => void handleMoveAutoItem(i, 1)}
-                          aria-label={t("drawer.moveDownAria")}
-                        >
-                          <ChevronDownIcon size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="mini-icon-btn"
-                          onClick={() => void handleRemoveAutoItem(a.id)}
-                          aria-label={t("drawer.removeAria")}
-                        >
-                          <XIcon size={12} />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <div className="delay-row">
-                  <span>{t("drawer.autoPlayDelay")}</span>
-                  <span className="mono">
-                    {t("common.seconds", { count: delayDraft.toFixed(0) })} ·{" "}
-                    {t("drawer.autoPlayDelayRange")}
+            );
+          })}
+        </div>
+
+        <div className="drawer__body">
+          {activeTab === "device" && (
+            <div
+              id="drawer-panel-device"
+              role="tabpanel"
+              aria-labelledby="drawer-tab-device"
+              className="drawer-tabpanel"
+            >
+              <section className="drawer-sec">
+                <div className="drawer-sec__head">
+                  <h4>{t("drawer.maintTitle")}</h4>
+                  <span className="drawer-sec__sub">
+                    {slaveOn
+                      ? snapshot?.slave_torque_enabled
+                        ? t("drawer.torqueOn")
+                        : t("drawer.torqueOff")
+                      : t("drawer.slaveOffline")}
                   </span>
                 </div>
-                <input
-                  type="range"
-                  min={1}
-                  max={30}
-                  step={1}
-                  value={Math.min(30, Math.max(1, Math.round(delayDraft)))}
-                  onChange={(e) => setDelayDraft(Number(e.target.value))}
-                  onMouseUp={() => void handleCommitDelay(delayDraft)}
-                  onTouchEnd={() => void handleCommitDelay(delayDraft)}
-                  onKeyUp={() => void handleCommitDelay(delayDraft)}
-                  className="delay-slider"
-                  aria-label={t("drawer.autoPlayDelayAria")}
-                />
                 <button
                   type="button"
-                  className="btn btn--loop btn--block"
-                  disabled={busy || !canPlayAuto}
-                  onClick={() => void handlePreviewAutoPlay()}
+                  className="drawer-action"
+                  disabled={busy || !canHomeDisable}
+                  onClick={() => void handleHomeDisable()}
                 >
-                  <LoopIcon size={13} />
-                  <span>{t("drawer.previewAutoPlay")}</span>
+                  <span>{t("drawer.homeDisable")}</span>
+                  <span className="drawer-action__hint">
+                    {snapshot?.slave_torque_enabled
+                      ? t("drawer.homeDisableHintOn")
+                      : t("drawer.homeDisableHintOff")}
+                  </span>
                 </button>
-              </>
-            )}
-          </section>
+                <button
+                  type="button"
+                  className="drawer-action"
+                  disabled={busy || !canRecover}
+                  onClick={() => void handleRecover()}
+                >
+                  <span>{t("drawer.recover")}</span>
+                  <span className="drawer-action__hint">{t("drawer.recoverHint")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="drawer-action"
+                  disabled={busy || !snapshot || isPaused}
+                  onClick={() => void handleOwnership()}
+                >
+                  <span>
+                    {isReleased
+                      ? snapshot?.active_external_mode_id
+                        ? t("drawer.stopExternalAndReclaim")
+                        : t("drawer.reclaimSerial")
+                      : t("drawer.releaseSerial")}
+                  </span>
+                  <span className="drawer-action__hint">
+                    {isReleased ? t("drawer.reclaimHint") : t("drawer.releaseHint")}
+                  </span>
+                </button>
+              </section>
 
-          <section className={`drawer-sec${!safety ? " drawer-sec--danger" : ""}`}>
-            <div className="drawer-sec__head">
-              <h4 className={!safety ? "text-danger" : ""}>{t("drawer.safetyTitle")}</h4>
-              <span className={`safety-tag${safety ? " is-safe" : " is-off"}`}>
-                <ShieldIcon size={12} />
-                {safety ? t("drawer.safetyBadgeOn") : t("drawer.safetyBadgeOff")}
-              </span>
-            </div>
-            <p className="drawer-sec__note">{t("drawer.safetyNote")}</p>
-            <button
-              type="button"
-              className={`btn btn--block ${safety ? "btn--danger-outline" : "btn--primary"}`}
-              disabled={busy || !snapshot}
-              onClick={() => void handleToggleSafety()}
-            >
-              {safety ? t("drawer.disableSafetyBtn") : t("drawer.enableSafetyBtn")}
-            </button>
-          </section>
-
-          <section className="drawer-sec">
-            <div className="drawer-sec__head">
-              <h4>{t("drawer.experimentalTitle")}</h4>
-              <span className="drawer-sec__sub">
-                {settings.keyframe_editor_locked
-                  ? t("drawer.keyframeEditorLockedBadge")
-                  : t("drawer.experimentalSub")}
-              </span>
-            </div>
-            <div className="drawer-sec__head">
-              <span className="drawer-sec__label">{t("drawer.keyframeEditorLabel")}</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={settings.keyframe_editor_enabled}
-                aria-label={t("drawer.keyframeEditorLabel")}
-                className={`toggle-pill${settings.keyframe_editor_enabled ? " is-on" : ""}`}
-                disabled={busy || settings.keyframe_editor_locked}
-                onClick={() => void handleToggleKeyframeEditor()}
-              >
-                {settings.keyframe_editor_locked
-                  ? t("drawer.keyframeEditorLockedBadge")
-                  : settings.keyframe_editor_enabled
-                    ? t("drawer.enabled")
-                    : t("drawer.disabled")}
-              </button>
-            </div>
-            <p className="drawer-sec__note">
-              {settings.keyframe_editor_locked
-                ? t("drawer.keyframeEditorLockedNote")
-                : t("drawer.keyframeEditorNote", { vel: keyframeMaxVelText })}
-            </p>
-          </section>
-
-          {auth && (
-            <section className="drawer-sec" data-section="security">
-              <div className="drawer-sec__head">
-                <h4>{t("drawer.securityTitle")}</h4>
-                <span className="drawer-sec__sub">{authModeBadge}</span>
-              </div>
-              <p className="drawer-sec__note">
-                {auth.auth_mode === "open"
-                  ? t("drawer.securityOpenNote")
-                  : auth.auth_mode === "password"
-                    ? t("drawer.securityPasswordNote")
-                    : t("drawer.securityTokenNote")}
-              </p>
-              {auth.password_configured && auth.env_admin_token_active && (
-                <div className="drawer-badge-row">
-                  <span className="drawer-mini-badge">{t("drawer.securityEnvTokenBadge")}</span>
+              <section className={`drawer-sec${!safety ? " drawer-sec--danger" : ""}`}>
+                <div className="drawer-sec__head">
+                  <h4 className={!safety ? "text-danger" : ""}>{t("drawer.safetyTitle")}</h4>
+                  <span className={`safety-tag${safety ? " is-safe" : " is-off"}`}>
+                    <ShieldIcon size={12} />
+                    {safety ? t("drawer.safetyBadgeOn") : t("drawer.safetyBadgeOff")}
+                  </span>
                 </div>
-              )}
-
-              {!showPwdForm ? (
+                <p className="drawer-sec__note">{t("drawer.safetyNote")}</p>
                 <button
                   type="button"
-                  className="btn btn--ghost btn--block"
-                  disabled={busy}
-                  onClick={() => {
-                    setPwdError(null);
-                    setShowPwdForm(true);
-                  }}
+                  className={`btn btn--block ${safety ? "btn--danger-outline" : "btn--primary"}`}
+                  disabled={busy || !snapshot}
+                  onClick={() => void handleToggleSafety()}
                 >
-                  {auth.password_configured
-                    ? t("drawer.changePasswordBtn")
-                    : t("drawer.setPasswordBtn")}
+                  {safety ? t("drawer.disableSafetyBtn") : t("drawer.enableSafetyBtn")}
                 </button>
-              ) : (
-                <form className="drawer-inline-form" onSubmit={(e) => void handleSubmitPassword(e)}>
-                  {!isInitialPasswordSetup && (
-                    <input
-                      type="password"
-                      className="drawer-input"
-                      minLength={1}
-                      maxLength={256}
-                      placeholder={
-                        auth.password_configured
-                          ? t("drawer.currentPasswordPlaceholder")
-                          : t("drawer.currentTokenPlaceholder")
-                      }
-                      aria-label={t("drawer.currentPasswordAria")}
-                      autoComplete="current-password"
-                      value={curPwd}
-                      onChange={(e) => setCurPwd(e.target.value)}
-                    />
-                  )}
-                  <input
-                    type="password"
-                    className="drawer-input"
-                    minLength={8}
-                    maxLength={128}
-                    placeholder={t("drawer.newPasswordPlaceholder")}
-                    aria-label={t("drawer.newPasswordAria")}
-                    autoComplete="new-password"
-                    value={newPwd}
-                    onChange={(e) => setNewPwd(e.target.value)}
-                  />
-                  <input
-                    type="password"
-                    className="drawer-input"
-                    minLength={8}
-                    maxLength={128}
-                    placeholder={t("drawer.confirmPasswordPlaceholder")}
-                    aria-label={t("drawer.confirmPasswordAria")}
-                    autoComplete="new-password"
-                    value={confirmPwd}
-                    onChange={(e) => setConfirmPwd(e.target.value)}
-                  />
-                  <p className="drawer-sec__note">{t("drawer.passwordRuleHint")}</p>
-                  {pwdError && (
-                    <div className="login-error" role="alert">
-                      {pwdError}
+              </section>
+
+              <section className="drawer-sec">
+                <div className="drawer-sec__head">
+                  <h4>{t("drawer.autoPlayTitle")}</h4>
+                  <button
+                    type="button"
+                    className={`toggle-pill${settings.auto_play_enabled ? " is-on" : ""}`}
+                    disabled={validAutoActions.length === 0}
+                    onClick={() => void handleToggleAutoMaster()}
+                  >
+                    {settings.auto_play_enabled ? t("drawer.enabled") : t("drawer.disabled")}
+                  </button>
+                </div>
+                {validAutoActions.length === 0 ? (
+                  <p className="drawer-sec__note">{t("drawer.autoPlayEmpty")}</p>
+                ) : (
+                  <>
+                    <div className="auto-list">
+                      {validAutoActions.map((a, i) => (
+                        <div key={a.id} className="auto-list__item">
+                          <span className="auto-list__idx">{i + 1}</span>
+                          <span className="auto-list__name">{a.name}</span>
+                          <div className="auto-list__ops">
+                            <button
+                              type="button"
+                              className="mini-icon-btn"
+                              disabled={i === 0}
+                              onClick={() => void handleMoveAutoItem(i, -1)}
+                              aria-label={t("drawer.moveUpAria")}
+                            >
+                              <ChevronUpIcon size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="mini-icon-btn"
+                              disabled={i === validAutoActions.length - 1}
+                              onClick={() => void handleMoveAutoItem(i, 1)}
+                              aria-label={t("drawer.moveDownAria")}
+                            >
+                              <ChevronDownIcon size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="mini-icon-btn"
+                              onClick={() => void handleRemoveAutoItem(a.id)}
+                              aria-label={t("drawer.removeAria")}
+                            >
+                              <XIcon size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  )}
-                  <div className="drawer-inline-form__actions">
+                    <div className="delay-row">
+                      <span>{t("drawer.autoPlayDelay")}</span>
+                      <span className="mono">
+                        {t("common.seconds", { count: delayDraft.toFixed(0) })} ·{" "}
+                        {t("drawer.autoPlayDelayRange")}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={30}
+                      step={1}
+                      value={Math.min(30, Math.max(1, Math.round(delayDraft)))}
+                      onChange={(e) => setDelayDraft(Number(e.target.value))}
+                      onMouseUp={() => void handleCommitDelay(delayDraft)}
+                      onTouchEnd={() => void handleCommitDelay(delayDraft)}
+                      onKeyUp={() => void handleCommitDelay(delayDraft)}
+                      className="delay-slider"
+                      aria-label={t("drawer.autoPlayDelayAria")}
+                    />
                     <button
                       type="button"
-                      className="btn btn--sm btn--ghost"
-                      disabled={busy}
-                      onClick={() => {
-                        setShowPwdForm(false);
-                        setCurPwd("");
-                        setNewPwd("");
-                        setConfirmPwd("");
-                        setPwdError(null);
-                      }}
+                      className="btn btn--loop btn--block"
+                      disabled={busy || !canPlayAuto}
+                      onClick={() => void handlePreviewAutoPlay()}
                     >
-                      {t("common.cancel")}
+                      <LoopIcon size={13} />
+                      <span>{t("drawer.previewAutoPlay")}</span>
                     </button>
-                    <button type="submit" className="btn btn--sm btn--primary" disabled={busy}>
-                      {t("common.save")}
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              <div className="drawer-code-block">
-                <div className="drawer-code-block__label">{t("drawer.cliResetLabel")}</div>
-                <div className="drawer-code-row">
-                  <code className="drawer-code">{CLI_RESET_CMD}</code>
-                  <button
-                    type="button"
-                    className="btn btn--xs btn--ghost"
-                    onClick={() => void handleCopy(CLI_RESET_CMD)}
-                  >
-                    {t("common.copy")}
-                  </button>
-                </div>
-              </div>
-            </section>
+                  </>
+                )}
+              </section>
+            </div>
           )}
 
-          {auth && (
-            <section className="drawer-sec" data-section="external-api">
-              <div className="drawer-sec__head">
-                <h4>{t("drawer.extApiTitle")}</h4>
-                <span className="drawer-sec__sub">{extApiBadge}</span>
-              </div>
-              <p className="drawer-sec__note">{t("drawer.extApiDesc")}</p>
+          {activeTab === "external" && (
+            <div
+              id="drawer-panel-external"
+              role="tabpanel"
+              aria-labelledby="drawer-tab-external"
+              className="drawer-tabpanel"
+            >
+              <section className="drawer-sec" data-section="external-api">
+                <div className="drawer-sec__head">
+                  <h4>{t("drawer.extApiTitle")}</h4>
+                  <span className="drawer-sec__sub">{extApiBadge}</span>
+                </div>
+                <p className="drawer-sec__note">{t("drawer.extApiDesc")}</p>
 
-              <div className="drawer-code-block">
-                <div className="drawer-code-block__label">{t("drawer.extApiEndpointLabel")}</div>
-                <div className="drawer-code-row">
-                  <code className="drawer-code">{`${origin}/api/catalog`}</code>
-                  <button
-                    type="button"
-                    className="btn btn--xs btn--ghost"
-                    onClick={() => void handleCopy(origin)}
-                  >
-                    {t("drawer.extApiCopyBase")}
-                  </button>
+                <div className="drawer-code-block">
+                  <div className="drawer-code-block__label">{t("drawer.extApiEndpointLabel")}</div>
+                  <div className="drawer-code-row">
+                    <code className="drawer-code">{`${origin}/api/catalog`}</code>
+                    <button
+                      type="button"
+                      className="btn btn--xs btn--ghost"
+                      onClick={() => void handleCopy(origin)}
+                    >
+                      {t("drawer.extApiCopyBase")}
+                    </button>
+                  </div>
+                  <div className="drawer-code-row">
+                    <code className="drawer-code">{`${origin}/api/trigger`}</code>
+                  </div>
                 </div>
-                <div className="drawer-code-row">
-                  <code className="drawer-code">{`${origin}/api/trigger`}</code>
-                </div>
-              </div>
 
-              <div className="drawer-kv">
-                <span className="drawer-kv__label">{t("drawer.extApiAuthStatusLabel")}</span>
-                <span className="drawer-kv__val">{extApiAuthSummary}</span>
-              </div>
+                <div className="drawer-kv">
+                  <span className="drawer-kv__label">{t("drawer.extApiAuthStatusLabel")}</span>
+                  <span className="drawer-kv__val">{extApiAuthSummary}</span>
+                </div>
 
-              <div className="drawer-activity">
-                <div className="drawer-code-block__label">{t("drawer.extApiActivityLabel")}</div>
-                <div className="drawer-activity__line">
-                  {extApi?.last_catalog_sync_ts != null
-                    ? t("drawer.extApiCatalogSynced", {
-                        sec: fmtAgo(extApi.last_catalog_sync_ts),
-                        client: extApi.last_catalog_client ?? "-",
-                      })
-                    : t("drawer.extApiNoCatalog")}
-                </div>
-                <div className="drawer-activity__line">
-                  {extApi?.last_trigger_ts != null
-                    ? t("drawer.extApiLastTrigger", {
-                        action: extApi.last_trigger_action ?? "-",
-                        status: extApi.last_trigger_status ?? "-",
-                        sec: fmtAgo(extApi.last_trigger_ts),
-                        client: extApi.last_trigger_client ?? "-",
-                      })
-                    : t("drawer.extApiNoTrigger")}
-                </div>
-                {extApi?.last_stop_ts != null && (
+                <div className="drawer-activity">
+                  <div className="drawer-code-block__label">{t("drawer.extApiActivityLabel")}</div>
                   <div className="drawer-activity__line">
-                    {t("drawer.extApiLastStop", {
-                      sec: fmtAgo(extApi.last_stop_ts),
-                      client: extApi.last_stop_client ?? "-",
-                    })}
+                    {extApi?.last_catalog_sync_ts != null
+                      ? t("drawer.extApiCatalogSynced", {
+                          sec: fmtAgo(extApi.last_catalog_sync_ts),
+                          client: extApi.last_catalog_client ?? "-",
+                        })
+                      : t("drawer.extApiNoCatalog")}
+                  </div>
+                  <div className="drawer-activity__line">
+                    {extApi?.last_trigger_ts != null
+                      ? t("drawer.extApiLastTrigger", {
+                          action: extApi.last_trigger_action ?? "-",
+                          status: extApi.last_trigger_status ?? "-",
+                          sec: fmtAgo(extApi.last_trigger_ts),
+                          client: extApi.last_trigger_client ?? "-",
+                        })
+                      : t("drawer.extApiNoTrigger")}
+                  </div>
+                  {extApi?.last_stop_ts != null && (
+                    <div className="drawer-activity__line">
+                      {t("drawer.extApiLastStop", {
+                        sec: fmtAgo(extApi.last_stop_ts),
+                        client: extApi.last_stop_client ?? "-",
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {revealedKey && (
+                  <div className="drawer-secret-card" role="region" aria-label={t("drawer.extApiOneTimeTitle")}>
+                    <div className="drawer-secret-card__title">{t("drawer.extApiOneTimeTitle")}</div>
+                    <code className="drawer-secret-card__key">{revealedKey}</code>
+                    <p className="drawer-sec__note">{t("drawer.extApiOneTimeHint")}</p>
+                    <div className="drawer-inline-form__actions">
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--primary"
+                        onClick={() => void handleCopy(revealedKey)}
+                      >
+                        {t("drawer.extApiCopyKey")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--ghost"
+                        onClick={() => setRevealedKey(null)}
+                      >
+                        {t("common.close")}
+                      </button>
+                    </div>
                   </div>
                 )}
-              </div>
 
-              {revealedKey && (
-                <div className="drawer-secret-card" role="region" aria-label={t("drawer.extApiOneTimeTitle")}>
-                  <div className="drawer-secret-card__title">{t("drawer.extApiOneTimeTitle")}</div>
-                  <code className="drawer-secret-card__key">{revealedKey}</code>
-                  <p className="drawer-sec__note">{t("drawer.extApiOneTimeHint")}</p>
+                {auth && (
                   <div className="drawer-inline-form__actions">
                     <button
                       type="button"
                       className="btn btn--sm btn--primary"
-                      onClick={() => void handleCopy(revealedKey)}
+                      disabled={busy}
+                      onClick={() => void handleCreateTriggerKey()}
                     >
-                      {t("drawer.extApiCopyKey")}
+                      {auth.trigger_key_configured
+                        ? t("drawer.extApiRotateBtn")
+                        : t("drawer.extApiGenerateBtn")}
+                    </button>
+                    {auth.trigger_key_configured && (
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--danger-outline"
+                        disabled={busy}
+                        onClick={() => void handleRevokeTriggerKey()}
+                      >
+                        {t("drawer.extApiRevokeBtn")}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
+
+          {activeTab === "system" && (
+            <div
+              id="drawer-panel-system"
+              role="tabpanel"
+              aria-labelledby="drawer-tab-system"
+              className="drawer-tabpanel"
+            >
+              {auth && (
+                <section className="drawer-sec" data-section="security">
+                  <div className="drawer-sec__head">
+                    <h4>{t("drawer.securityTitle")}</h4>
+                    <span className="drawer-sec__sub">{authModeBadge}</span>
+                  </div>
+                  <p className="drawer-sec__note">
+                    {auth.auth_mode === "open"
+                      ? t("drawer.securityOpenNote")
+                      : auth.auth_mode === "password"
+                        ? t("drawer.securityPasswordNote")
+                        : t("drawer.securityTokenNote")}
+                  </p>
+                  {auth.password_configured && auth.env_admin_token_active && (
+                    <div className="drawer-badge-row">
+                      <span className="drawer-mini-badge">{t("drawer.securityEnvTokenBadge")}</span>
+                    </div>
+                  )}
+
+                  {!showPwdForm ? (
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--block"
+                      disabled={busy}
+                      onClick={() => {
+                        setPwdError(null);
+                        setShowPwdForm(true);
+                      }}
+                    >
+                      {auth.password_configured
+                        ? t("drawer.changePasswordBtn")
+                        : t("drawer.setPasswordBtn")}
+                    </button>
+                  ) : (
+                    <form className="drawer-inline-form" onSubmit={(e) => void handleSubmitPassword(e)}>
+                      {!isInitialPasswordSetup && (
+                        <input
+                          type="password"
+                          className="drawer-input"
+                          minLength={1}
+                          maxLength={256}
+                          placeholder={
+                            auth.password_configured
+                              ? t("drawer.currentPasswordPlaceholder")
+                              : t("drawer.currentTokenPlaceholder")
+                          }
+                          aria-label={t("drawer.currentPasswordAria")}
+                          autoComplete="current-password"
+                          value={curPwd}
+                          onChange={(e) => setCurPwd(e.target.value)}
+                        />
+                      )}
+                      <input
+                        type="password"
+                        className="drawer-input"
+                        minLength={8}
+                        maxLength={128}
+                        placeholder={t("drawer.newPasswordPlaceholder")}
+                        aria-label={t("drawer.newPasswordAria")}
+                        autoComplete="new-password"
+                        value={newPwd}
+                        onChange={(e) => setNewPwd(e.target.value)}
+                      />
+                      <input
+                        type="password"
+                        className="drawer-input"
+                        minLength={8}
+                        maxLength={128}
+                        placeholder={t("drawer.confirmPasswordPlaceholder")}
+                        aria-label={t("drawer.confirmPasswordAria")}
+                        autoComplete="new-password"
+                        value={confirmPwd}
+                        onChange={(e) => setConfirmPwd(e.target.value)}
+                      />
+                      <p className="drawer-sec__note">{t("drawer.passwordRuleHint")}</p>
+                      {pwdError && (
+                        <div className="login-error" role="alert">
+                          {pwdError}
+                        </div>
+                      )}
+                      <div className="drawer-inline-form__actions">
+                        <button
+                          type="button"
+                          className="btn btn--sm btn--ghost"
+                          disabled={busy}
+                          onClick={() => {
+                            setShowPwdForm(false);
+                            setCurPwd("");
+                            setNewPwd("");
+                            setConfirmPwd("");
+                            setPwdError(null);
+                          }}
+                        >
+                          {t("common.cancel")}
+                        </button>
+                        <button type="submit" className="btn btn--sm btn--primary" disabled={busy}>
+                          {t("common.save")}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  <div className="drawer-code-block">
+                    <div className="drawer-code-block__label">{t("drawer.cliResetLabel")}</div>
+                    <div className="drawer-code-row">
+                      <code className="drawer-code">{CLI_RESET_CMD}</code>
+                      <button
+                        type="button"
+                        className="btn btn--xs btn--ghost"
+                        onClick={() => void handleCopy(CLI_RESET_CMD)}
+                      >
+                        {t("common.copy")}
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              <section className="drawer-sec">
+                <div className="drawer-sec__head">
+                  <h4>{t("drawer.experimentalTitle")}</h4>
+                  <span className="drawer-sec__sub">
+                    {settings.keyframe_editor_locked
+                      ? t("drawer.keyframeEditorLockedBadge")
+                      : t("drawer.experimentalSub")}
+                  </span>
+                </div>
+                <div className="drawer-sec__head">
+                  <span className="drawer-sec__label">{t("drawer.keyframeEditorLabel")}</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.keyframe_editor_enabled}
+                    aria-label={t("drawer.keyframeEditorLabel")}
+                    className={`toggle-pill${settings.keyframe_editor_enabled ? " is-on" : ""}`}
+                    disabled={busy || settings.keyframe_editor_locked}
+                    onClick={() => void handleToggleKeyframeEditor()}
+                  >
+                    {settings.keyframe_editor_locked
+                      ? t("drawer.keyframeEditorLockedBadge")
+                      : settings.keyframe_editor_enabled
+                        ? t("drawer.enabled")
+                        : t("drawer.disabled")}
+                  </button>
+                </div>
+                <p className="drawer-sec__note">
+                  {settings.keyframe_editor_locked
+                    ? t("drawer.keyframeEditorLockedNote")
+                    : t("drawer.keyframeEditorNote", { vel: keyframeMaxVelText })}
+                </p>
+              </section>
+
+              {onLogout && (
+                <section className="drawer-sec" data-section="session">
+                  <div className="drawer-sec__head">
+                    <h4>{t("drawer.sessionTitle")}</h4>
+                    <span className="drawer-sec__sub">{authModeBadge}</span>
+                  </div>
+                  <p className="drawer-sec__note">{t("drawer.sessionNote")}</p>
+                  <button
+                    type="button"
+                    className="btn btn--danger-outline btn--block"
+                    disabled={busy}
+                    onClick={() => {
+                      onClose();
+                      onLogout();
+                    }}
+                  >
+                    {t("drawer.logoutBtn")}
+                  </button>
+                </section>
+              )}
+
+              {snapshot?.mock_mode && (
+                <section className="drawer-sec">
+                  <div className="drawer-sec__head">
+                    <h4>{t("drawer.mockTitle")}</h4>
+                    <span className="drawer-sec__sub">{t("drawer.mockSub")}</span>
+                  </div>
+                  <div className="mock-row">
+                    <button
+                      type="button"
+                      className={`btn btn--sm ${slaveOn ? "btn--primary" : "btn--ghost"}`}
+                      disabled={busy}
+                      onClick={() => void handleToggleMock("slave")}
+                    >
+                      {t("drawer.mockSlave", {
+                        state: slaveOn ? t("drawer.online") : t("foot.offline"),
+                      })}
                     </button>
                     <button
                       type="button"
-                      className="btn btn--sm btn--ghost"
-                      onClick={() => setRevealedKey(null)}
+                      className={`btn btn--sm ${masterOn ? "btn--primary" : "btn--ghost"}`}
+                      disabled={busy}
+                      onClick={() => void handleToggleMock("master")}
                     >
-                      {t("common.close")}
+                      {t("drawer.mockMaster", {
+                        state: masterOn ? t("drawer.online") : t("foot.offline"),
+                      })}
                     </button>
                   </div>
-                </div>
+                </section>
               )}
-
-              <div className="drawer-inline-form__actions">
-                <button
-                  type="button"
-                  className="btn btn--sm btn--primary"
-                  disabled={busy}
-                  onClick={() => void handleCreateTriggerKey()}
-                >
-                  {auth.trigger_key_configured
-                    ? t("drawer.extApiRotateBtn")
-                    : t("drawer.extApiGenerateBtn")}
-                </button>
-                {auth.trigger_key_configured && (
-                  <button
-                    type="button"
-                    className="btn btn--sm btn--danger-outline"
-                    disabled={busy}
-                    onClick={() => void handleRevokeTriggerKey()}
-                  >
-                    {t("drawer.extApiRevokeBtn")}
-                  </button>
-                )}
-              </div>
-            </section>
-          )}
-
-          {snapshot?.mock_mode && (
-            <section className="drawer-sec">
-              <div className="drawer-sec__head">
-                <h4>{t("drawer.mockTitle")}</h4>
-                <span className="drawer-sec__sub">{t("drawer.mockSub")}</span>
-              </div>
-              <div className="mock-row">
-                <button
-                  type="button"
-                  className={`btn btn--sm ${slaveOn ? "btn--primary" : "btn--ghost"}`}
-                  disabled={busy}
-                  onClick={() => void handleToggleMock("slave")}
-                >
-                  {t("drawer.mockSlave", {
-                    state: slaveOn ? t("drawer.online") : t("foot.offline"),
-                  })}
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn--sm ${masterOn ? "btn--primary" : "btn--ghost"}`}
-                  disabled={busy}
-                  onClick={() => void handleToggleMock("master")}
-                >
-                  {t("drawer.mockMaster", {
-                    state: masterOn ? t("drawer.online") : t("foot.offline"),
-                  })}
-                </button>
-              </div>
-            </section>
+            </div>
           )}
         </div>
       </aside>

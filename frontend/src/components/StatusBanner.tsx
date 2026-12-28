@@ -12,6 +12,7 @@ interface Props {
   onResume: () => void;
   onCancelAutoPlay: () => void;
   onOpenDrawer: () => void;
+  onOpenExternalDrawer: () => void;
 }
 
 function fmtClock(s: number): string {
@@ -121,8 +122,16 @@ export function StatusBanner({
   onResume,
   onCancelAutoPlay,
   onOpenDrawer,
+  onOpenExternalDrawer,
 }: Props) {
   const { t } = useI18n();
+  const extSyncTs = snapshot?.external_api?.last_catalog_sync_ts;
+  const extAgeS =
+    snapshot != null && extSyncTs != null && Number.isFinite(extSyncTs)
+      ? snapshot.ts - extSyncTs
+      : null;
+  const extLive = extAgeS != null && extAgeS >= -5 && extAgeS <= 30;
+  const extAgeLabel = extAgeS != null ? String(Math.max(0, Math.round(extAgeS))) : "0";
 
   if (!snapshot) {
     return (
@@ -134,6 +143,16 @@ export function StatusBanner({
           </span>
         </div>
         <div className="cmd-header__right">
+          <button
+            type="button"
+            className="ext-live-btn"
+            onClick={onOpenExternalDrawer}
+            disabled
+            title={t("banner.extApiTitle")}
+          >
+            <span className="ext-live-btn__dot" />
+            <span className="ext-live-btn__label">{t("banner.extApi")}</span>
+          </button>
           <LangToggle />
           <button
             type="button"
@@ -242,6 +261,21 @@ export function StatusBanner({
       </div>
 
       <div className="cmd-header__right">
+        <button
+          type="button"
+          className={`ext-live-btn${extLive ? " is-live" : ""}`}
+          onClick={onOpenExternalDrawer}
+          title={
+            extLive
+              ? t("banner.extLiveTitle", { sec: extAgeLabel })
+              : t("banner.extApiTitle")
+          }
+        >
+          <span className="ext-live-btn__dot" />
+          <span className="ext-live-btn__label">
+            {extLive ? t("banner.extLive") : t("banner.extApi")}
+          </span>
+        </button>
         <LangToggle />
         <button
           type="button"

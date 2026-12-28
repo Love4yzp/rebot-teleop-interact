@@ -96,6 +96,9 @@ export function RecordingRow({
   const [objectsDraft, setObjectsDraft] = useState(
     (action.invocation?.objects ?? []).join("\n"),
   );
+  const [objectsExpanded, setObjectsExpanded] = useState(
+    (action.invocation?.objects?.length ?? 0) > 0,
+  );
   const [startDraft, setStartDraft] = useState(action.invocation?.start ?? "");
   const [formError, setFormError] = useState<string | null>(null);
   const [savingSetup, setSavingSetup] = useState(false);
@@ -118,6 +121,7 @@ export function RecordingRow({
     setKeyDraft(action.key ?? "");
     setPhrasesDraft((action.invocation?.phrases ?? []).join("\n"));
     setObjectsDraft((action.invocation?.objects ?? []).join("\n"));
+    setObjectsExpanded((action.invocation?.objects?.length ?? 0) > 0);
     setStartDraft(action.invocation?.start ?? "");
   }, [action.id]);
 
@@ -129,6 +133,7 @@ export function RecordingRow({
     setKeyDraft(action.key ?? "");
     setPhrasesDraft((action.invocation?.phrases ?? []).join("\n"));
     setObjectsDraft((action.invocation?.objects ?? []).join("\n"));
+    setObjectsExpanded((action.invocation?.objects?.length ?? 0) > 0);
     setStartDraft(action.invocation?.start ?? "");
   }, [action.name, action.key, action.invocation, action.updated_at]);
 
@@ -190,6 +195,7 @@ export function RecordingRow({
     setKeyDraft(syncedAction.key ?? "");
     setPhrasesDraft((syncedAction.invocation?.phrases ?? []).join("\n"));
     setObjectsDraft((syncedAction.invocation?.objects ?? []).join("\n"));
+    setObjectsExpanded((syncedAction.invocation?.objects?.length ?? 0) > 0);
     setStartDraft(syncedAction.invocation?.start ?? "");
     setMenuOpen(false);
     editingSetupRef.current = true;
@@ -203,6 +209,7 @@ export function RecordingRow({
     setKeyDraft(syncedAction.key ?? "");
     setPhrasesDraft((syncedAction.invocation?.phrases ?? []).join("\n"));
     setObjectsDraft((syncedAction.invocation?.objects ?? []).join("\n"));
+    setObjectsExpanded((syncedAction.invocation?.objects?.length ?? 0) > 0);
     setStartDraft(syncedAction.invocation?.start ?? "");
   }
 
@@ -455,103 +462,138 @@ export function RecordingRow({
             {isAutoPlay && <span className="auto-badge">{t("row.autoBadge")}</span>}
           </div>
         )}
-        {editingSetup && (
-          <div
-            className="rec-row__key-edit rec-row__setup-form"
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && !savingSetup) {
-                e.preventDefault();
-                closeSetup();
-              }
-            }}
-          >
-            <label className="rec-row__field">
-              <span className="rec-row__field-label">{t("row.fieldKey")}</span>
-              <input
-                ref={keyInputRef}
-                className="rec-row__setup-input mono"
-                maxLength={MAX_KEY_LEN}
-                placeholder={t("row.fieldKeyPlaceholder")}
-                value={keyDraft}
-                onChange={(e) => setKeyDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void saveSetup();
-                  }
-                }}
-                aria-label={t("row.fieldKeyAria")}
-              />
-            </label>
-            <label className="rec-row__field">
-              <span className="rec-row__field-label">{t("row.fieldPhrases")}</span>
-              <textarea
-                className="rec-row__setup-input"
-                placeholder={t("row.fieldPhrasesPlaceholder")}
-                rows={2}
-                value={phrasesDraft}
-                onChange={(e) => setPhrasesDraft(e.target.value)}
-                aria-label={t("row.fieldPhrasesAria")}
-              />
-            </label>
-            <label className="rec-row__field">
-              <span className="rec-row__field-label">{t("row.fieldObjects")}</span>
-              <textarea
-                className="rec-row__setup-input"
-                placeholder={t("row.fieldObjectsPlaceholder")}
-                rows={2}
-                value={objectsDraft}
-                onChange={(e) => setObjectsDraft(e.target.value)}
-                aria-label={t("row.fieldObjectsAria")}
-              />
-            </label>
-            <label className="rec-row__field">
-              <span className="rec-row__field-label rec-row__field-label--row">
-                <span>{t("row.fieldStart")}</span>
-                <span className="rec-row__field-count mono">
-                  ({startDraft.trim().length}/{MAX_START_LEN})
+        {editingSetup && (() => {
+          const trimmedKey = keyDraft.trim();
+          const hasValidKey = trimmedKey.length > 0 && ACTION_KEY_RE.test(trimmedKey);
+          const objectCount = parseLines(objectsDraft).length;
+          return (
+            <div
+              className="rec-row__key-edit rec-row__setup-form"
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !savingSetup) {
+                  e.preventDefault();
+                  closeSetup();
+                }
+              }}
+            >
+              <div className="rec-row__setup-top">
+                <label className="rec-row__field rec-row__field--grow">
+                  <span className="rec-row__field-label">{t("row.fieldKey")}</span>
+                  <input
+                    ref={keyInputRef}
+                    className="rec-row__setup-input mono"
+                    maxLength={MAX_KEY_LEN}
+                    placeholder={t("row.fieldKeyPlaceholder")}
+                    value={keyDraft}
+                    onChange={(e) => setKeyDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void saveSetup();
+                      }
+                    }}
+                    aria-label={t("row.fieldKeyAria")}
+                  />
+                </label>
+                <span
+                  className={`rec-row__key-status${hasValidKey ? " is-ready" : ""}`}
+                >
+                  <span className="rec-row__key-status-dot" />
+                  {hasValidKey ? t("row.keyStatusReady") : t("row.keyStatusLocal")}
                 </span>
-              </span>
-              <input
-                className="rec-row__setup-input"
-                maxLength={MAX_START_LEN}
-                placeholder={t("row.fieldStartPlaceholder")}
-                value={startDraft}
-                onChange={(e) => setStartDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void saveSetup();
-                  }
-                }}
-                aria-label={t("row.fieldStartAria")}
-              />
-            </label>
-            {formError && (
-              <div className="rec-row__form-error" role="alert">
-                {formError}
               </div>
-            )}
-            <div className="rec-row__form-actions">
-              <button
-                type="button"
-                className="btn btn--primary btn--sm"
-                disabled={savingSetup}
-                onClick={() => void saveSetup()}
-              >
-                {t("common.save")}
-              </button>
-              <button
-                type="button"
-                className="btn btn--ghost btn--sm"
-                disabled={savingSetup}
-                onClick={closeSetup}
-              >
-                {t("common.cancel")}
-              </button>
+
+              <div className="rec-row__setup-grid">
+                <label className="rec-row__field">
+                  <span className="rec-row__field-label">{t("row.fieldPhrases")}</span>
+                  <textarea
+                    className="rec-row__setup-input"
+                    placeholder={t("row.fieldPhrasesPlaceholder")}
+                    rows={3}
+                    value={phrasesDraft}
+                    onChange={(e) => setPhrasesDraft(e.target.value)}
+                    aria-label={t("row.fieldPhrasesAria")}
+                  />
+                </label>
+                <div className="rec-row__field">
+                  <label className="rec-row__field">
+                    <span className="rec-row__field-label rec-row__field-label--row">
+                      <span>{t("row.fieldStart")}</span>
+                      <span className="rec-row__field-count mono">
+                        ({startDraft.trim().length}/{MAX_START_LEN})
+                      </span>
+                    </span>
+                    <input
+                      className="rec-row__setup-input"
+                      maxLength={MAX_START_LEN}
+                      placeholder={t("row.fieldStartPlaceholder")}
+                      value={startDraft}
+                      onChange={(e) => setStartDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void saveSetup();
+                        }
+                      }}
+                      aria-label={t("row.fieldStartAria")}
+                    />
+                  </label>
+                  <span className="rec-row__field-hint">{t("row.fieldStartHint")}</span>
+                </div>
+              </div>
+
+              <details className="rec-row__advanced" open={objectsExpanded}>
+                <summary
+                  className="rec-row__advanced-summary"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setObjectsExpanded((v) => !v);
+                  }}
+                >
+                  <span>{t("row.fieldObjectsToggle")}</span>
+                  {objectCount > 0 && (
+                    <span className="rec-row__advanced-count mono">{objectCount}</span>
+                  )}
+                </summary>
+                <label className="rec-row__field rec-row__advanced-body">
+                  <span className="rec-row__field-label">{t("row.fieldObjects")}</span>
+                  <textarea
+                    className="rec-row__setup-input"
+                    placeholder={t("row.fieldObjectsPlaceholder")}
+                    rows={2}
+                    value={objectsDraft}
+                    onChange={(e) => setObjectsDraft(e.target.value)}
+                    aria-label={t("row.fieldObjectsAria")}
+                  />
+                </label>
+              </details>
+
+              {formError && (
+                <div className="rec-row__form-error" role="alert">
+                  {formError}
+                </div>
+              )}
+              <div className="rec-row__form-actions">
+                <button
+                  type="button"
+                  className="btn btn--primary btn--sm"
+                  disabled={savingSetup}
+                  onClick={() => void saveSetup()}
+                >
+                  {t("common.save")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  disabled={savingSetup}
+                  onClick={closeSetup}
+                >
+                  {t("common.cancel")}
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
         <div className="rec-row__meta">
           {fmtDur(action.duration_s)} · {t("common.frames", { count: action.frame_count })}
           {timeTag ? ` · ${timeTag}` : ""}

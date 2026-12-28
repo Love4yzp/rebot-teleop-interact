@@ -11,7 +11,7 @@ import { JointPanel } from "./components/JointPanel";
 import { StageMain } from "./components/StageMain";
 import { StatusFoot } from "./components/StatusFoot";
 import { ActionPicker } from "./components/ActionPicker";
-import { DeviceDrawer } from "./components/DeviceDrawer";
+import { DeviceDrawer, type DrawerTab } from "./components/DeviceDrawer";
 
 const DEFAULT_OPEN_AUTH: AuthStatus = {
   auth_mode: "open",
@@ -69,6 +69,11 @@ function AppInner() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>("device");
+  const openDrawer = useCallback((tab: DrawerTab = "device") => {
+    setDrawerTab(tab);
+    setDrawerOpen(true);
+  }, []);
   const [recentSavedAction, setRecentSavedAction] = useState<ActionMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastModeRef = useRef<string | null>(null);
@@ -503,7 +508,8 @@ function AppInner() {
             onPause={() => void handlePause()}
             onResume={() => void handleResume()}
             onCancelAutoPlay={() => void handleCancelAutoPlay()}
-            onOpenDrawer={() => setDrawerOpen(true)}
+            onOpenDrawer={() => openDrawer("device")}
+            onOpenExternalDrawer={() => openDrawer("external")}
           />
           {error && (
             <div className="error-banner" role="alert">
@@ -554,7 +560,7 @@ function AppInner() {
         <StatusFoot
           connected={connected}
           snapshot={snapshot}
-          onOpenDrawer={() => setDrawerOpen(true)}
+          onOpenDrawer={() => openDrawer("device")}
           onLogout={
             auth &&
             (auth.auth_mode === "token" || auth.auth_mode === "password") &&
@@ -581,6 +587,7 @@ function AppInner() {
 
       <DeviceDrawer
         open={drawerOpen}
+        initialTab={drawerTab}
         auth={auth}
         snapshot={snapshot}
         actions={actions}
@@ -589,6 +596,13 @@ function AppInner() {
         onAuthChange={setAuth}
         onSettingsChange={setSettings}
         onRefresh={() => void refresh()}
+        onLogout={
+          auth &&
+          (auth.auth_mode === "token" || auth.auth_mode === "password") &&
+          auth.authenticated
+            ? () => void handleLogout()
+            : undefined
+        }
       />
     </>
   );

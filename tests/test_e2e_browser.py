@@ -513,6 +513,7 @@ def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_pat
             row_new.get_by_role("menuitem", name="设置触发 Key").click()
             row_new.get_by_label("触发 Key").fill("dance")
             row_new.get_by_label("口令").fill("跳个舞\n跳舞")
+            row_new.locator(".rec-row__advanced-summary").click()
             row_new.get_by_label("对象词").fill("机器人")
             row_new.get_by_label("开场白").fill("看我表演")
             row_new.get_by_role("button", name="保存", exact=True).click()
@@ -541,6 +542,7 @@ def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_pat
             row_old.get_by_role("menuitem", name="设置触发 Key").click()
             row_old.get_by_label("触发 Key").fill("lift")
             row_old.get_by_label("口令").fill("举起来\n抬起来")
+            row_old.locator(".rec-row__advanced-summary").click()
             row_old.get_by_label("对象词").fill("机器人")
             row_old.get_by_label("开场白").fill("看我的")
             row_old.get_by_role("button", name="保存", exact=True).click()
@@ -727,14 +729,18 @@ def test_e2e_bilingual_switch_login_console_and_persistence(browser, tmp_path: P
             row.get_by_role("menuitem", name="Set Trigger Key").click()
             row.get_by_label("Trigger Key").wait_for(timeout=3000)
             row.get_by_label("Voice Phrases").wait_for(timeout=3000)
+            row.locator(".rec-row__advanced-summary").click()
             row.get_by_label("Target Objects").wait_for(timeout=3000)
             row.get_by_label("Opening Line").wait_for(timeout=3000)
             row.get_by_role("button", name="Cancel", exact=True).click()
 
-            # Verify Device Drawer in English
+            # Verify Device Drawer in English (3 tabs)
             page.get_by_role("button", name="Device & Settings").click()
             drawer = page.get_by_role("dialog", name="Device Controls & Settings")
             drawer.wait_for(timeout=3000)
+            drawer.get_by_role("tab", name="Device", exact=True).wait_for(timeout=3000)
+            drawer.get_by_role("tab", name="External API", exact=True).wait_for(timeout=3000)
+            drawer.get_by_role("tab", name="System", exact=True).wait_for(timeout=3000)
             drawer.get_by_text("Arm Maintenance", exact=True).wait_for(timeout=3000)
             drawer.get_by_text("Safety Policy", exact=True).wait_for(timeout=3000)
             drawer.get_by_role("button", name="Close drawer").click()
@@ -781,10 +787,11 @@ def test_e2e_keyframe_editor_slave_only_author_save_and_play(browser, tmp_path: 
             # Default OFF: main stage must NOT show Keyframe Editor button
             assert page.get_by_role("button", name="关键帧编排").count() == 0
 
-            # Open Device Drawer -> enable Experimental (Beta) switch with safety confirmation
+            # Open Device Drawer -> switch to System tab -> enable Experimental (Beta) switch with safety confirmation
             page.get_by_role("button", name="设备与设置").click()
             drawer = page.get_by_role("dialog", name="设备控制与设置")
             drawer.wait_for(timeout=3000)
+            drawer.get_by_role("tab", name="系统与安全", exact=True).click()
             drawer.get_by_role("switch", name="网页关键帧编排").click()
 
             confirm_dlg = page.get_by_role("alertdialog")
@@ -875,15 +882,20 @@ def test_e2e_first_run_password_setup_and_external_api_panel(browser, tmp_path: 
             page.get_by_role("button", name="登录", exact=True).click()
             page.get_by_text("待机就绪", exact=True).wait_for(timeout=6000)
 
-            # 3. Open DeviceDrawer -> verify Security & External Trigger API sections
+            # 3. Open DeviceDrawer -> verify Security (System tab) & External Trigger API (External tab)
             page.get_by_role("button", name="设备与设置").click()
             drawer = page.get_by_role("dialog", name="设备控制与设置")
             drawer.wait_for(timeout=3000)
 
+            drawer.get_by_role("tab", name="系统与安全", exact=True).click()
             sec_section = drawer.locator('section[data-section="security"]')
             sec_section.get_by_text("密码保护", exact=True).wait_for(timeout=3000)
             sec_section.get_by_text("python -m backend.auth_cli reset").wait_for(timeout=3000)
+            drawer.locator('section[data-section="session"]').get_by_role(
+                "button", name="退出登录", exact=True
+            ).wait_for(timeout=3000)
 
+            drawer.get_by_role("tab", name="外部接入", exact=True).click()
             ext_section = drawer.locator('section[data-section="external-api"]')
             ext_section.get_by_role("button", name="生成外部接入码", exact=True).click()
             key_el = ext_section.locator(".drawer-secret-card__key")
@@ -915,7 +927,19 @@ def test_e2e_first_run_password_setup_and_external_api_panel(browser, tmp_path: 
             ext_section.locator(".drawer-activity").get_by_text("同步目录").wait_for(timeout=5000)
             ext_section.locator(".drawer-activity").get_by_text("wave (202)").wait_for(timeout=5000)
 
+            # 5b. Top-bar external live indicator turns green and jumps straight to External tab
+            drawer.get_by_role("button", name="关闭抽屉").click()
+            ext_live_btn = page.locator(".ext-live-btn.is-live")
+            ext_live_btn.get_by_text("外部在线", exact=True).wait_for(timeout=5000)
+            ext_live_btn.click()
+            drawer.wait_for(timeout=3000)
+            assert (
+                drawer.get_by_role("tab", name="外部接入", exact=True).get_attribute("aria-selected")
+                == "true"
+            )
+
             # 6. Revoke trigger key via UI
+            ext_section = drawer.locator('section[data-section="external-api"]')
             ext_section.get_by_role("button", name="撤销接入码", exact=True).click()
             page.get_by_role("alertdialog").get_by_role("button", name="确认撤销", exact=True).click()
             ext_section.get_by_text("未配置密钥", exact=True).wait_for(timeout=5000)
