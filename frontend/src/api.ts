@@ -5,6 +5,7 @@ import type {
   AuthStatus,
   ExternalModeActionResponse,
   ExternalModeStatus,
+  KeyframeSpec,
   PlayMode,
   SettingsState,
   StateSnapshot,
@@ -61,6 +62,21 @@ export function localizeApiError(
       return translate("api.forbiddenOrigin", undefined, "en");
     }
     return translate("api.forbidden", undefined, "en");
+  }
+  if (code === "KEYFRAME_EDITOR_DISABLED") {
+    return translate("api.keyframeDisabled", undefined, "en");
+  }
+  if (code === "KEYFRAME_EDITOR_LOCKED") {
+    return translate("api.keyframeLocked", undefined, "en");
+  }
+  if (code === "INVALID_POSE") {
+    return translate("api.invalidPose", undefined, "en");
+  }
+  if (code === "SEGMENT_TOO_FAST") {
+    const m = trimmed.match(/第\s*(\d+)\s*段.*?≥\s*([0-9.]+)s.*?当前\s*([0-9.]+)s/);
+    if (m) {
+      return `Segment ${m[1]} exceeds speed limit: minimum safe duration is ${m[2]}s (current ${m[3]}s)`;
+    }
   }
   if (code === "INVALID_KEY") {
     return translate("api.invalidKey", undefined, "en");
@@ -189,6 +205,22 @@ export const api = {
   standby: () => req<StateSnapshot>("/api/standby", { method: "POST" }),
   follow: () => req<StateSnapshot>("/api/follow", { method: "POST" }),
   homeDisable: () => req<StateSnapshot>("/api/arm/home-disable", { method: "POST" }),
+  moveArmPose: (joint_states: Record<string, number>, max_vel_rad_s?: number) =>
+    req<StateSnapshot>("/api/arm/pose", {
+      method: "POST",
+      body: JSON.stringify(
+        max_vel_rad_s != null ? { joint_states, max_vel_rad_s } : { joint_states },
+      ),
+    }),
+  createFromKeyframes: (payload: {
+    name?: string | null;
+    default_play_mode?: PlayMode;
+    keyframes: KeyframeSpec[];
+  }) =>
+    req<ActionMeta>("/api/actions/from-keyframes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   pause: () => req<StateSnapshot>("/api/pause", { method: "POST" }),
   resume: () => req<StateSnapshot>("/api/resume", { method: "POST" }),
   setSafety: (enabled: boolean) =>

@@ -17,6 +17,8 @@ const DEFAULT_SETTINGS: SettingsState = {
   auto_play_enabled: false,
   auto_play_action_ids: [],
   auto_play_delay_s: 3.0,
+  keyframe_editor_enabled: false,
+  keyframe_editor_locked: false,
 };
 
 export default function App() {
@@ -195,8 +197,6 @@ function AppInner() {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
       const m = snapshot?.mode;
       const isMoving =
@@ -207,7 +207,7 @@ function AppInner() {
         m === "record" ||
         m === "return_to_follow";
 
-      // Escape: emergency stop when moving or recovering (takes priority unless modal open)
+      // Escape: emergency stop when moving or recovering (takes priority even when an input is focused)
       if (e.key === "Escape") {
         if (pickerOpen || drawerOpen) return;
         if (isMoving) {
@@ -216,6 +216,9 @@ function AppInner() {
         }
         return;
       }
+
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
       if (pickerOpen || drawerOpen || !snapshot) return;
 

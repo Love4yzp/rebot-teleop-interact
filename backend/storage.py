@@ -478,36 +478,50 @@ class ActionLibrary:
                 )
 
     # ------------------------------------------------------------------
-    # Persisted settings (auto-play on boot)
+    # Persisted settings (auto-play on boot & experimental features)
     # ------------------------------------------------------------------
-    def get_settings(self, default_delay_s: float = 3.0) -> SettingsState:
+    def _read_raw_settings_locked(self, default_delay_s: float = 3.0) -> tuple[bool, list[str], float, bool]:
+        if not self.settings_path.exists():
+            return False, [], default_delay_s, False
+        try:
+            with open(self.settings_path, encoding="utf-8") as f:
+                data = json.load(f)
+            ids = [aid for aid in data.get("auto_play_action_ids", []) if self.exists(aid)]
+            delay = max(1.0, min(30.0, float(data.get("auto_play_delay_s", default_delay_s))))
+            enabled = bool(data.get("auto_play_enabled", False)) and bool(ids)
+            kf_enabled = bool(data.get("keyframe_editor_enabled", False))
+            return enabled, ids, delay, kf_enabled
+        except Exception as e:  # noqa: BLE001
+            log.warning("Failed to load settings.json: %s", e)
+            return False, [], default_delay_s, False
+
+    def get_settings(
+        self,
+        default_delay_s: float = 3.0,
+        keyframe_editor_locked: bool = False,
+    ) -> SettingsState:
         with self._lock:
-            if not self.settings_path.exists():
-                return SettingsState(auto_play_delay_s=default_delay_s)
-            try:
-                with open(self.settings_path, encoding="utf-8") as f:
-                    data = json.load(f)
-                ids = [aid for aid in data.get("auto_play_action_ids", []) if self.exists(aid)]
-                delay = max(1.0, min(30.0, float(data.get("auto_play_delay_s", default_delay_s))))
-                enabled = bool(data.get("auto_play_enabled", False)) and bool(ids)
-                return SettingsState(
-                    auto_play_enabled=enabled,
-                    auto_play_action_ids=ids,
-                    auto_play_delay_s=delay,
-                )
-            except Exception as e:  # noqa: BLE001
-                log.warning("Failed to load settings.json: %s", e)
-                return SettingsState(auto_play_delay_s=default_delay_s)
+            enabled, ids, delay, kf_enabled = self._read_raw_settings_locked(default_delay_s)
+            locked = bool(keyframe_editor_locked)
+            return SettingsState(
+                auto_play_enabled=enabled,
+                auto_play_action_ids=ids,
+                auto_play_delay_s=delay,
+                keyframe_editor_enabled=False if locked else kf_enabled,
+                keyframe_editor_locked=locked,
+            )
 
     def update_settings(
         self,
         auto_play_enabled: bool | None = None,
         auto_play_action_ids: list[str] | None = None,
         auto_play_delay_s: float | None = None,
+        keyframe_editor_enabled: bool | None = None,
+        keyframe_editor_locked: bool = False,
     ) -> SettingsState:
         with self._lock:
-            cur = self.get_settings()
-            next_ids = cur.auto_play_action_ids
+            cur_enabled, cur_ids, cur_delay, cur_kf_enabled = self._read_raw_settings_locked()
+            next_ids = cur_ids
             if auto_play_action_ids is not None:
                 seen: set[str] = set()
                 cleaned: list[str] = []
@@ -516,19 +530,36 @@ class ActionLibrary:
                         seen.add(aid)
                         cleaned.append(aid)
                 next_ids = cleaned
-            next_delay = cur.auto_play_delay_s
+            next_delay = cur_delay
             if auto_play_delay_s is not None:
                 next_delay = max(1.0, min(30.0, float(auto_play_delay_s)))
-            next_enabled = cur.auto_play_enabled if auto_play_enabled is None else bool(auto_play_enabled)
+            next_enabled = cur_enabled if auto_play_enabled is None else bool(auto_play_enabled)
             if not next_ids:
                 next_enabled = False
-            state = SettingsState(
+            locked = bool(keyframe_editor_locked)
+            next_kf_enabled = (
+                cur_kf_enabled
+                if keyframe_editor_enabled is None
+                else bool(keyframe_editor_enabled)
+            )
+            if locked:
+                persisted_kf = cur_kf_enabled if keyframe_editor_enabled is None else False
+            else:
+                persisted_kf = next_kf_enabled
+            payload = {
+                "auto_play_enabled": next_enabled,
+                "auto_play_action_ids": next_ids,
+                "auto_play_delay_s": next_delay,
+                "keyframe_editor_enabled": persisted_kf,
+            }
+            self._atomic_write(self.settings_path, payload)
+            return SettingsState(
                 auto_play_enabled=next_enabled,
                 auto_play_action_ids=next_ids,
                 auto_play_delay_s=next_delay,
+                keyframe_editor_enabled=False if locked else persisted_kf,
+                keyframe_editor_locked=locked,
             )
-            self._atomic_write(self.settings_path, state.model_dump())
-            return state
 
     # ------------------------------------------------------------------
     # Legacy migration

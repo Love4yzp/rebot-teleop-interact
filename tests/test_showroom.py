@@ -224,6 +224,8 @@ def test_a01_route_enumeration_auth_matrix(tmp_path: Path):
         ("POST", "/api/standby"),
         ("POST", "/api/follow"),
         ("POST", "/api/arm/home-disable"),
+        ("POST", "/api/arm/pose"),
+        ("POST", "/api/actions/from-keyframes"),
         ("POST", "/api/pause"),
         ("POST", "/api/resume"),
         ("POST", "/api/safety"),

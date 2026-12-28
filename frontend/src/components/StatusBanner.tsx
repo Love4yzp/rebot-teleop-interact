@@ -189,6 +189,7 @@ export function StatusBanner({
       if (snapshot.transition_kind === "to_follow") detail = t("banner.transToFollow");
       else if (snapshot.transition_kind === "to_record") detail = t("banner.transToRecord");
       else if (snapshot.transition_kind === "to_home") detail = t("banner.transToHome");
+      else if (snapshot.transition_kind === "to_pose") detail = t("banner.transToPose");
       else detail = t("banner.transToAction", { name, queueTag: qTag });
     } else if (action || snapshot.playback_duration_s != null) {
       const isLoop = snapshot.active_play_mode === "loop";

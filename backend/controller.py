@@ -5,7 +5,7 @@ all-mode motion safety.
 Modes:
     offline             waiting for slave arm; web/WS stays online
     standby             default ready state (slave only required); safe to play actions
-    transition          adaptive S-curve blend (to_action / to_follow / to_record / to_home)
+    transition          adaptive S-curve blend (to_action / to_follow / to_record / to_home / to_pose)
     playback            playing single action or multi-action queue (loop or once)
     follow              master → slave 30Hz teleop (requires master + slave)
     record              follow + filtered sampling into action library
@@ -33,6 +33,11 @@ import serial
 import serial.tools.list_ports
 
 from .config import Config
+from .keyframes import (
+    KeyframeValidationError,
+    compute_pose_transition_duration,
+    validate_pose,
+)
 from .models import Action, ControllerMode, PlayMode, RunPhase, RunStatus, TransitionKind
 from .pipermate import (
     PiPER_MateAgilex,
@@ -1962,6 +1967,102 @@ class Controller:
             self.last_error = None
             log.info("Smooth home-and-disable started (%.2fs)", duration)
 
+    def move_to_pose(
+        self,
+        target_js: dict[str, object],
+        max_vel_rad_s: Optional[float] = None,
+    ) -> dict:
+        """Slowly move slave arm to a validated 7-axis target pose via S-curve transition.
+
+        Allowed only in ``standby`` or while retargeting an active ``to_pose`` transition.
+        Does not require a leader arm.
+        """
+        if max_vel_rad_s is not None:
+            if not is_finite_real(max_vel_rad_s) or float(max_vel_rad_s) <= 0.0:
+                raise KeyframeValidationError("INVALID_POSE", "max_vel_rad_s 必须是大于 0 的有限数值")
+
+        cfg_cap = max(0.05, min(2.0, float(self.cfg.keyframe_max_vel_rad_s)))
+        vel = (
+            max(0.05, min(cfg_cap, float(max_vel_rad_s)))
+            if max_vel_rad_s is not None
+            else cfg_cap
+        )
+
+        # Validate pose structure & soft limits up front BEFORE touching hardware torque
+        with self.lock:
+            self._reject_if_motion_locked()
+            if self.mode == "released":
+                raise ControllerError("硬件已让出，请先收回硬件")
+            if not self.slaves:
+                raise ControllerError("从臂未连接")
+            allowed_now = self.mode == "standby" or (
+                self.mode == "transition" and self.transition_kind == "to_pose"
+            )
+            if not allowed_now:
+                raise ControllerError("当前模式不支持移姿，请先停止当前任务回到待机")
+            fallback_grip = float(self._current_output_js().get("gripper", 0.0))
+            validate_pose(
+                target_js,
+                require_gripper=False,
+                fallback_gripper=fallback_grip,
+                label="目标姿态",
+            )
+            started_from_standby = self.mode == "standby"
+            self._cancel_autoplay_locked()
+            self._cancel_reservation_locked("busy")
+
+        if started_from_standby:
+            torque_js = self._ensure_slave_torque()
+            from_js = self._read_measured_pose_for_start(torque_js)
+        else:
+            with self.lock:
+                from_js = self._current_output_js()
+
+        with self.lock:
+            self._reject_if_motion_locked()
+            if self.mode == "released":
+                raise ControllerError("硬件已让出，请先收回硬件")
+            if not self.slaves:
+                raise ControllerError("从臂未连接")
+            allowed_after = self.mode == "standby" or (
+                self.mode == "transition" and self.transition_kind == "to_pose"
+            )
+            if not allowed_after:
+                raise ControllerError("状态已变化，无法执行移姿，请重试")
+            if not started_from_standby:
+                # Re-sample the live commanded pose under lock for seamless retargeting
+                from_js = self._current_output_js()
+            validated_target = validate_pose(
+                target_js,
+                require_gripper=False,
+                fallback_gripper=float(from_js.get("gripper", 0.0)),
+                label="目标姿态",
+            )
+            self._cancel_autoplay_locked()
+            self._cancel_reservation_locked("busy")
+            self._stop_active_locked(cancel_run_reason="replaced")
+            duration = compute_pose_transition_duration(
+                from_js,
+                validated_target,
+                max_vel_rad_s=vel,
+                min_duration_s=0.15,
+            )
+            self.last_output_joint_states = deepcopy(from_js)
+            self.transition_kind = "to_pose"
+            self.transition_start_time = time.monotonic()
+            self.transition_duration_s = duration
+            self._transition_duration_locked = True
+            self.transition_from_js = deepcopy(from_js)
+            self.transition_to_js = deepcopy(validated_target)
+            self.mode = "transition"
+            self.last_error = None
+            log.info(
+                "Smooth pose transition started (%.2fs, cap=%.2f rad/s)",
+                duration,
+                vel,
+            )
+        return self.snapshot()
+
     def pause(self) -> None:
         """Emergency stop: halt all commands (also aborts Phase-1 recover motion)."""
         with self.lock:
@@ -2500,6 +2601,13 @@ class Controller:
                     pending_name = self._pending_record_name
                     self._begin_record_locked(pending_name)
                     return deepcopy(to_js), False, self._motion_epoch
+
+                if kind == "to_pose":
+                    final_js = deepcopy(to_js)
+                    self._stop_active_locked(cancel_run_reason=None)
+                    self.mode = "standby"
+                    log.info("Smooth pose transition completed → standby")
+                    return final_js, False, self._motion_epoch
 
             if kind == "to_home" and self._home_is_end:
                 self._active_run_last_send_ok = False

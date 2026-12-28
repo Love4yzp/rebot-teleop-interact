@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { localizeHardwareHint, useI18n } from "../i18n";
 import type {
@@ -16,10 +16,12 @@ import {
   PlayIcon,
   RecordIcon,
   SearchIcon,
+  SlidersIcon,
   StopIcon,
   XIcon,
 } from "./Icons";
 import { computeMaxMasterDelta } from "./JointPanel";
+import { KeyframeEditor, type EditorKeyframe } from "./KeyframeEditor";
 import { fmtDur, RecordingRow } from "./RecordingRow";
 import { useToast } from "./Toaster";
 
@@ -66,10 +68,41 @@ export function StageMain({
   const toast = useToast();
   const confirm = useConfirm();
   const [releasedBusy, setReleasedBusy] = useState(false);
+  const [keyframeEditorOpen, setKeyframeEditorOpen] = useState(false);
+  const [editorKeyframes, setEditorKeyframes] = useState<EditorKeyframe[]>([]);
+
+  useEffect(() => {
+    if (!settings.keyframe_editor_enabled) {
+      setKeyframeEditorOpen(false);
+    }
+  }, [settings.keyframe_editor_enabled]);
 
   const fallbackElapsed = modeStartTs != null ? Math.max(0, snapshot.ts - modeStartTs) : 0;
   const elapsed =
     snapshot.playback_elapsed_s != null ? snapshot.playback_elapsed_s : fallbackElapsed;
+
+  const showKeyframeEditor =
+    keyframeEditorOpen &&
+    settings.keyframe_editor_enabled &&
+    !settings.keyframe_editor_locked &&
+    (snapshot.mode === "standby" ||
+      (snapshot.mode === "transition" && snapshot.transition_kind === "to_pose"));
+
+  if (showKeyframeEditor) {
+    return (
+      <KeyframeEditor
+        snapshot={snapshot}
+        keyframes={editorKeyframes}
+        onKeyframesChange={setEditorKeyframes}
+        onBack={() => setKeyframeEditorOpen(false)}
+        onSavedAction={(saved) => {
+          setKeyframeEditorOpen(false);
+          onRecordedAction(saved);
+          onChange();
+        }}
+      />
+    );
+  }
 
   if (snapshot.mode === "standby" || snapshot.mode === "follow" || snapshot.mode === "offline") {
     return (
@@ -87,6 +120,7 @@ export function StageMain({
         onChange={onChange}
         onToggleAutoPlay={onToggleAutoPlay}
         onOpenPicker={onOpenPicker}
+        onOpenKeyframeEditor={() => setKeyframeEditorOpen(true)}
       />
     );
   }
@@ -173,7 +207,9 @@ export function StageMain({
           ? t("trans.toRecord")
           : kind === "to_home"
             ? t("trans.toHome")
-            : t("trans.toAction");
+            : kind === "to_pose"
+              ? t("trans.toPose")
+              : t("trans.toAction");
     const sub =
       kind === "to_action"
         ? `${target?.name ?? "—"}${
@@ -184,7 +220,9 @@ export function StageMain({
                 })
               : ""
           }`
-        : t("trans.subtitle");
+        : kind === "to_pose"
+          ? t("trans.toPoseSubtitle")
+          : t("trans.subtitle");
     const progress = snapshot.transition_progress ?? 0;
 
     return (
@@ -684,6 +722,7 @@ function WorkspaceStage({
   onChange,
   onToggleAutoPlay,
   onOpenPicker,
+  onOpenKeyframeEditor,
 }: {
   snapshot: StateSnapshot;
   actions: ActionMeta[];
@@ -698,6 +737,7 @@ function WorkspaceStage({
   onChange: () => void;
   onToggleAutoPlay: (actionId: string) => void;
   onOpenPicker: () => void;
+  onOpenKeyframeEditor: () => void;
 }) {
   const { lang, t } = useI18n();
   const toast = useToast();
@@ -873,6 +913,26 @@ function WorkspaceStage({
             </span>
             {canTeleop && <kbd className="kbd">R</kbd>}
           </button>
+
+          {settings.keyframe_editor_enabled && !settings.keyframe_editor_locked && (
+            <button
+              type="button"
+              className="cta-btn cta-btn--beta"
+              disabled={busy || !snapshot.slave_connected || snapshot.mode !== "standby"}
+              onClick={onOpenKeyframeEditor}
+              title={
+                snapshot.slave_connected && snapshot.mode === "standby"
+                  ? t("workspace.openKeyframeEditorTitle")
+                  : t("workspace.openKeyframeEditorDisabledTitle")
+              }
+            >
+              <span className="cta-btn__inner">
+                <SlidersIcon size={13} />
+                <span>{t("workspace.openKeyframeEditor")}</span>
+              </span>
+              <span className="beta-badge">{t("workspace.betaBadge")}</span>
+            </button>
+          )}
         </div>
 
         {externalModes.length > 0 && (

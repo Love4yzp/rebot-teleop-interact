@@ -760,3 +760,84 @@ def test_e2e_bilingual_switch_login_console_and_persistence(browser, tmp_path: P
             assert page_errors == []
         finally:
             ctx.close()
+
+
+def test_e2e_keyframe_editor_slave_only_author_save_and_play(browser, tmp_path: Path) -> None:
+    """Beta Web Keyframe Editor: hidden by default, enabled via confirmed drawer toggle,
+    runs in follower-only mode (master=False), jogs/moves, captures >=2 keyframes, saves, and plays."""
+    cfg = _make_e2e_cfg(
+        tmp_path,
+        mock_slave=True,
+        mock_master=False,
+        keyframe_max_vel_rad_s=0.45,
+    )
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+            page.get_by_text("纯从臂就绪", exact=True).wait_for(timeout=5000)
+
+            # Default OFF: main stage must NOT show Keyframe Editor button
+            assert page.get_by_role("button", name="关键帧编排").count() == 0
+
+            # Open Device Drawer -> enable Experimental (Beta) switch with safety confirmation
+            page.get_by_role("button", name="设备与设置").click()
+            drawer = page.get_by_role("dialog", name="设备控制与设置")
+            drawer.wait_for(timeout=3000)
+            drawer.get_by_role("switch", name="网页关键帧编排").click()
+
+            confirm_dlg = page.get_by_role("alertdialog")
+            confirm_dlg.wait_for(timeout=3000)
+            confirm_dlg.get_by_role("button", name="确认安全并开启").click()
+            drawer.get_by_role("button", name="关闭抽屉").click()
+
+            # Entry button appears and is enabled in follower-only mode (master=False)
+            kf_entry = page.locator(".cta-btn--beta")
+            kf_entry.wait_for(timeout=5000)
+            assert kf_entry.is_enabled()
+            kf_entry.click()
+
+            # Inside Keyframe Editor
+            page.locator(".kf-editor").wait_for(timeout=5000)
+
+            # Jog J1 +10° -> sends /api/arm/pose and settles back to standby
+            j1_row = page.locator('.kf-axis-row[data-joint="joint1"]')
+            j1_row.get_by_role("button", name="+10°", exact=True).click()
+            # Wait for J1 measured angle readout to reflect ~10°
+            page.locator(".joint-bar", has_text="J1").locator(".joint-bar__value", has_text="10.0°").wait_for(
+                timeout=6000
+            )
+
+            # Capture keyframe #1 (current pose at J1=10°)
+            page.get_by_role("button", name="记录当前姿态", exact=True).click()
+            page.locator(".kf-frame-card").first.wait_for(timeout=3000)
+
+            # Save disabled with only 1 keyframe
+            save_btn = page.get_by_role("button", name="保存为动作", exact=True)
+            assert save_btn.is_disabled()
+
+            # Jog J1 +10° again (to ~20°) and capture keyframe #2
+            j1_row.get_by_role("button", name="+10°", exact=True).click()
+            page.locator(".joint-bar", has_text="J1").locator(".joint-bar__value", has_text="20.0°").wait_for(
+                timeout=6000
+            )
+            page.get_by_role("button", name="记录当前姿态", exact=True).click()
+            assert page.locator(".kf-frame-card").count() == 2
+
+            # Give action a name and save
+            page.get_by_label("关键帧动作名称").fill("纯从臂关键帧测试")
+            assert save_btn.is_enabled()
+            save_btn.click()
+
+            # Returns to action library with review banner and plays back smoothly
+            review = page.locator(".review-banner")
+            review.wait_for(timeout=5000)
+            assert "纯从臂关键帧测试" in review.inner_text()
+            review.get_by_role("button", name="立即试播").click()
+
+            page.locator(".mode-indicator__title", has_text="执行中").wait_for(timeout=5000)
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=8000)
+            assert page_errors == []
+        finally:
+            ctx.close()

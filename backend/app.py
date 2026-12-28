@@ -33,18 +33,21 @@ from .auth import (
 from .config import Config
 from .controller import Controller, ControllerError, TriggerError
 from .external_modes import ExternalModeError, ExternalModeManager
+from .keyframes import KeyframeValidationError, compile_keyframes_to_frames
 from .models import (
     ActionMeta,
     ActionPatch,
     AuthLoginRequest,
     AuthStatusResponse,
     CatalogResponse,
+    CreateFromKeyframesRequest,
     ExternalModeActionResponse,
     ExternalModeStatus,
     ExternalModeStopRequest,
     HardwareClaimRequest,
     HealthResponse,
     MockHardwarePatch,
+    MovePoseRequest,
     PlayQueueRequest,
     PlayRequest,
     RecordStartRequest,
@@ -163,6 +166,14 @@ def build_app(cfg: Config | None = None) -> FastAPI:
             return JSONResponse(
                 status_code=422,
                 content={"code": "INVALID_REQUEST", "message": message},
+            )
+        if request.url.path in ("/api/arm/pose", "/api/actions/from-keyframes"):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "code": "INVALID_REQUEST",
+                    "message": format_validation_error(exc.errors()),
+                },
             )
         return await request_validation_exception_handler(request, exc)
 
@@ -357,6 +368,74 @@ def build_app(cfg: Config | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(e))
         return StateSnapshot(**controller.snapshot())
 
+    def _check_keyframe_editor_enabled() -> JSONResponse | None:
+        if cfg.disable_keyframe_editor:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "code": "KEYFRAME_EDITOR_DISABLED",
+                    "message": "网页关键帧编排已被服务端环境变量 (REBOT_DISABLE_KEYFRAME_EDITOR) 锁定禁用",
+                },
+            )
+        cur_settings = library.get_settings(
+            default_delay_s=cfg.auto_play_delay_s,
+            keyframe_editor_locked=False,
+        )
+        if not cur_settings.keyframe_editor_enabled:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "code": "KEYFRAME_EDITOR_DISABLED",
+                    "message": "网页关键帧编排未开启，请先在「设备与设置」中开启实验功能开关",
+                },
+            )
+        return None
+
+    @app.post("/api/arm/pose", response_model=StateSnapshot)
+    async def move_arm_pose(req: MovePoseRequest):
+        denied = _check_keyframe_editor_enabled()
+        if denied is not None:
+            return denied
+        try:
+            snap = await run_in_threadpool(
+                controller.move_to_pose,
+                req.joint_states,
+                req.max_vel_rad_s,
+            )
+        except KeyframeValidationError as e:
+            return JSONResponse(
+                status_code=422,
+                content={"code": e.code, "message": e.message, **e.extra},
+            )
+        except ControllerError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        return StateSnapshot(**snap)
+
+    @app.post("/api/actions/from-keyframes", response_model=ActionMeta)
+    async def create_action_from_keyframes(req: CreateFromKeyframesRequest):
+        denied = _check_keyframe_editor_enabled()
+        if denied is not None:
+            return denied
+        try:
+            frames = compile_keyframes_to_frames(
+                req.keyframes,
+                update_rate_hz=cfg.update_rate_hz,
+                max_vel_rad_s=cfg.keyframe_max_vel_rad_s,
+            )
+        except KeyframeValidationError as e:
+            return JSONResponse(
+                status_code=422,
+                content={"code": e.code, "message": e.message, **e.extra},
+            )
+        clean_name = req.name.strip() if isinstance(req.name, str) and req.name.strip() else None
+        action = await run_in_threadpool(
+            library.create,
+            frames,
+            clean_name,
+            req.default_play_mode,
+        )
+        return ActionMeta(**action.meta_dict())
+
     @app.post("/api/pause", response_model=StateSnapshot)
     async def pause():
         controller.pause()
@@ -449,15 +528,28 @@ def build_app(cfg: Config | None = None) -> FastAPI:
 
     @app.get("/api/settings", response_model=SettingsState)
     async def get_settings():
-        return library.get_settings(default_delay_s=cfg.auto_play_delay_s)
+        return library.get_settings(
+            default_delay_s=cfg.auto_play_delay_s,
+            keyframe_editor_locked=cfg.disable_keyframe_editor,
+        )
 
     @app.patch("/api/settings", response_model=SettingsState)
     async def patch_settings(req: SettingsPatch):
+        if cfg.disable_keyframe_editor and req.keyframe_editor_enabled is True:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "code": "KEYFRAME_EDITOR_LOCKED",
+                    "message": "网页关键帧编排已被服务端环境变量 (REBOT_DISABLE_KEYFRAME_EDITOR) 锁定，禁止启用",
+                },
+            )
         return await run_in_threadpool(
             library.update_settings,
             req.auto_play_enabled,
             req.auto_play_action_ids,
             req.auto_play_delay_s,
+            req.keyframe_editor_enabled,
+            cfg.disable_keyframe_editor,
         )
 
     @app.post("/api/mock/hardware", response_model=StateSnapshot)
