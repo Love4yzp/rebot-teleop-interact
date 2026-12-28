@@ -677,3 +677,86 @@ def test_e2e_setup_form_keeps_draft_across_refresh(browser, tmp_path: Path) -> N
             assert page_errors == []
         finally:
             ctx.close()
+
+
+def test_e2e_bilingual_switch_login_console_and_persistence(browser, tmp_path: Path) -> None:
+    """Verify zh/en switching on login screen and main console, localStorage persistence, and switch-back."""
+    admin_tok = "e2e-bilingual-admin-999"
+    trigger_tok = "e2e-bilingual-trigger-888"
+    cfg = _make_e2e_cfg(
+        tmp_path,
+        admin_token=admin_tok,
+        trigger_token=trigger_tok,
+        require_auth=True,
+    )
+    _seed_action(cfg.recordings_dir, "挥手致意", duration_s=0.4)
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            # Default language is zh on login overlay
+            page.get_by_text("需要管理员登录", exact=True).wait_for(timeout=5000)
+            assert page.evaluate("document.documentElement.lang") == "zh-CN"
+            assert page.title() == "rebot-teleop-interact"
+
+            # Switch to EN right on the login page before signing in
+            page.locator(".login-form .lang-toggle").get_by_role(
+                "button", name="EN", exact=True
+            ).click()
+            page.get_by_text("Admin Sign-In Required", exact=True).wait_for(timeout=3000)
+            assert page.evaluate("document.documentElement.lang") == "en"
+            assert page.evaluate("localStorage.getItem('rebot_lang')") == "en"
+            assert "Arm Control Console" in page.title()
+
+            # Invalid token shows localized English error
+            page.get_by_label("Admin token").fill("bad-token")
+            page.get_by_role("button", name="Sign In", exact=True).click()
+            page.get_by_role("alert").filter(has_text="Invalid admin token").wait_for(timeout=5000)
+
+            # Sign in -> main console renders cleanly in English
+            page.get_by_label("Admin token").fill(admin_tok)
+            page.get_by_role("button", name="Sign In", exact=True).click()
+            page.get_by_text("Standby", exact=True).wait_for(timeout=5000)
+            page.get_by_text("Control Mode", exact=True).wait_for(timeout=3000)
+            page.get_by_role("button", name="Device & Settings").wait_for(timeout=3000)
+            page.get_by_role("button", name="Sign Out", exact=True).wait_for(timeout=3000)
+
+            # Verify showroom trigger key / voice phrases form in English
+            row = page.locator(".rec-row", has_text="挥手致意")
+            row.locator(".rec-row__more").click()
+            row.get_by_role("menuitem", name="Set Trigger Key").click()
+            row.get_by_label("Trigger Key").wait_for(timeout=3000)
+            row.get_by_label("Voice Phrases").wait_for(timeout=3000)
+            row.get_by_label("Target Objects").wait_for(timeout=3000)
+            row.get_by_label("Opening Line").wait_for(timeout=3000)
+            row.get_by_role("button", name="Cancel", exact=True).click()
+
+            # Verify Device Drawer in English
+            page.get_by_role("button", name="Device & Settings").click()
+            drawer = page.get_by_role("dialog", name="Device Controls & Settings")
+            drawer.wait_for(timeout=3000)
+            drawer.get_by_text("Arm Maintenance", exact=True).wait_for(timeout=3000)
+            drawer.get_by_text("Safety Policy", exact=True).wait_for(timeout=3000)
+            drawer.get_by_role("button", name="Close drawer").click()
+
+            # Reload preserves EN from localStorage
+            page.reload(wait_until="networkidle")
+            page.get_by_text("Standby", exact=True).wait_for(timeout=5000)
+            assert page.evaluate("document.documentElement.lang") == "en"
+            assert page.evaluate("localStorage.getItem('rebot_lang')") == "en"
+
+            # Switch back to Chinese in top bar -> immediate switch and persists on reload
+            page.locator(".cmd-header .lang-toggle").get_by_role(
+                "button", name="中", exact=True
+            ).click()
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=3000)
+            assert page.evaluate("document.documentElement.lang") == "zh-CN"
+            assert page.title() == "rebot-teleop-interact"
+            assert page.evaluate("localStorage.getItem('rebot_lang')") == "zh"
+
+            page.reload(wait_until="networkidle")
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+            assert page.evaluate("document.documentElement.lang") == "zh-CN"
+            assert page_errors == []
+        finally:
+            ctx.close()

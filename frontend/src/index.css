@@ -403,6 +403,41 @@ input {
     background: rgba(245, 158, 11, 0.24);
   }
 
+  .lang-toggle {
+    display: inline-flex;
+    align-items: center;
+    height: 34px;
+    padding: 2px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border-hover);
+    flex-shrink: 0;
+  }
+  .lang-toggle__btn {
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-dim);
+    white-space: nowrap;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  }
+  .lang-toggle__btn:hover:not(.is-active) {
+    color: var(--text);
+  }
+  .lang-toggle__btn.is-active {
+    background: var(--surface-3);
+    color: var(--text);
+  }
+  .lang-toggle__sep {
+    font-size: 10px;
+    color: var(--text-faint);
+    padding: 0 1px;
+    user-select: none;
+  }
+
   .header-drawer-btn {
     height: 38px;
     padding: 0 12px;
@@ -1181,7 +1216,9 @@ input {
     right: 0;
     top: calc(100% + 4px);
     z-index: 25;
-    width: 152px;
+    min-width: 168px;
+    width: max-content;
+    max-width: 240px;
     padding: 4px;
     border-radius: 7px;
     background: #1a2230;
@@ -1197,6 +1234,7 @@ input {
     border-radius: 5px;
     font-size: 12px;
     color: var(--text);
+    white-space: nowrap;
   }
   .row-menu__item:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.08);
@@ -1618,17 +1656,19 @@ input {
   }
   .drawer-action {
     width: 100%;
-    height: 40px;
-    padding: 0 12px;
+    min-height: 40px;
+    padding: 8px 12px;
     border-radius: 6px;
     background: var(--surface);
     border: 1px solid var(--border-hover);
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 10px;
     font-size: 13px;
     font-weight: 500;
     color: var(--text);
+    text-align: left;
     transition: background var(--dur) var(--ease);
   }
   .drawer-action:hover:not(:disabled) {
@@ -1641,6 +1681,8 @@ input {
   .drawer-action__hint {
     font-size: 11px;
     color: var(--text-dim);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .toggle-pill {
@@ -1945,6 +1987,15 @@ input {
     width: min(360px, calc(100vw - 32px));
     align-items: stretch;
     text-align: center;
+  }
+  .login-form__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 4px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
   }
   .login-input {
     width: 100%;

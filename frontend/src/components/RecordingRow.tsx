@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type ActionPatchPayload } from "../api";
+import { useI18n } from "../i18n";
 import type { ActionMeta, PlayMode } from "../types";
 import { useConfirm } from "./ConfirmDialog";
 import { LoopIcon, MoreIcon, PlayIcon } from "./Icons";
@@ -42,7 +43,7 @@ export function fmtDur(s: number): string {
   return m > 0 ? `${m}m ${r}s` : `${r}s`;
 }
 
-function fmtCreatedAt(iso: string): string {
+function fmtCreatedAt(iso: string, todayLabel: string): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "";
@@ -54,7 +55,7 @@ function fmtCreatedAt(iso: string): string {
     d.getMonth() === now.getMonth() &&
     d.getDate() === now.getDate()
   ) {
-    return `今天 ${hh}:${mm}`;
+    return `${todayLabel} ${hh}:${mm}`;
   }
   return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
 }
@@ -74,6 +75,7 @@ export function RecordingRow({
   onChange,
   onPlayed,
 }: Props) {
+  const { lang, t } = useI18n();
   const toast = useToast();
   const confirm = useConfirm();
   const [editing, setEditing] = useState(false);
@@ -164,11 +166,14 @@ export function RecordingRow({
     }
     try {
       await api.rename(action.id, nextName);
-      toast.push("ok", `已重命名为「${nextName}」`);
+      toast.push("ok", t("row.renamedToast", { name: nextName }));
       onChange?.();
     } catch (e) {
       setDraft(action.name);
-      toast.push("err", `重命名失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("row.renameFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     }
     setEditing(false);
   }
@@ -241,12 +246,21 @@ export function RecordingRow({
       const touchedInvocation = "invocation" in patch;
       const messageParts: string[] = [];
       if (patch.key !== undefined) {
-        messageParts.push(nextKey ? `触发 key「${nextKey}」` : "清除触发 key");
+        messageParts.push(
+          nextKey ? t("row.savedKeyPart", { key: nextKey }) : t("row.clearedKeyPart"),
+        );
       }
       if (touchedInvocation) {
-        messageParts.push(patch.invocation ? "口令与开场白" : "清除口令与开场白");
+        messageParts.push(patch.invocation ? t("row.savedInvPart") : t("row.clearedInvPart"));
       }
-      toast.push("ok", `已保存${messageParts.length ? "：" + messageParts.join("、") : ""}`);
+      const sep = lang === "zh" ? "、" : ", ";
+      const colon = lang === "zh" ? "：" : ": ";
+      toast.push(
+        "ok",
+        t("row.savedSetupToast", {
+          parts: messageParts.length ? colon + messageParts.join(sep) : "",
+        }),
+      );
       setSavingSetup(false);
       closeSetup();
       onChange?.();
@@ -256,9 +270,9 @@ export function RecordingRow({
       if (e instanceof ApiError && e.code === "KEY_CONFLICT") {
         setSavingSetup(false);
         const confirmed = await confirm({
-          title: "触发 Key 已被占用",
-          description: `${message}。确认从原动作接管这个 Key 吗？接管后原动作会失去该 Key，其口令与开场白也会被清除。`,
-          confirmLabel: "确认接管",
+          title: t("row.keyConflictTitle"),
+          description: t("row.keyConflictDesc", { message }),
+          confirmLabel: t("row.keyConflictConfirm"),
           danger: true,
         });
         if (confirmed) {
@@ -271,7 +285,7 @@ export function RecordingRow({
             setPhrasesDraft((updated.invocation?.phrases ?? []).join("\n"));
             setObjectsDraft((updated.invocation?.objects ?? []).join("\n"));
             setStartDraft(updated.invocation?.start ?? "");
-            toast.push("ok", `已接管触发 Key「${nextKey ?? ""}」`);
+            toast.push("ok", t("row.tookOverKeyToast", { key: nextKey ?? "" }));
             setSavingSetup(false);
             closeSetup();
             onChange?.();
@@ -279,7 +293,7 @@ export function RecordingRow({
             const retryMessage =
               retryErr instanceof Error ? retryErr.message : String(retryErr);
             setFormError(retryMessage);
-            toast.push("err", `接管失败：${retryMessage}`);
+            toast.push("err", t("row.takeOverFailed", { err: retryMessage }));
             setSavingSetup(false);
           }
         } else {
@@ -287,7 +301,7 @@ export function RecordingRow({
         }
         return;
       }
-      toast.push("err", `保存失败：${message}`);
+      toast.push("err", t("row.saveFailed", { err: message }));
       setSavingSetup(false);
     }
   }
@@ -296,10 +310,19 @@ export function RecordingRow({
     if (playDisabled) return;
     try {
       await api.play(action.id, mode);
-      toast.push("ok", `平滑启动「${action.name}」${mode === "loop" ? "（循环）" : ""}`);
+      toast.push(
+        "ok",
+        t("row.playStartedToast", {
+          name: action.name,
+          loopTag: mode === "loop" ? t("row.playLoopSuffix") : "",
+        }),
+      );
       onPlayed?.();
     } catch (e) {
-      toast.push("err", `执行失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("row.playFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     }
   }
 
@@ -307,22 +330,25 @@ export function RecordingRow({
     if (editDisabled) return;
     setMenuOpen(false);
     const ok = await confirm({
-      title: `删除动作「${action.name}」？`,
-      description: "删除后将无法恢复，如在开机自播列表中也会一并移除。",
-      confirmLabel: "确认删除",
+      title: t("row.deleteConfirmTitle", { name: action.name }),
+      description: t("row.deleteConfirmDesc"),
+      confirmLabel: t("row.deleteConfirmBtn"),
       danger: true,
     });
     if (!ok) return;
     try {
       await api.remove(action.id);
-      toast.push("ok", `已删除「${action.name}」`);
+      toast.push("ok", t("row.deletedToast", { name: action.name }));
       onChange?.();
     } catch (e) {
-      toast.push("err", `删除失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("row.deleteFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     }
   }
 
-  const timeTag = fmtCreatedAt(action.created_at);
+  const timeTag = fmtCreatedAt(action.created_at, t("common.today"));
 
   return (
     <div className={`rec-row rec-row--${variant}${selected ? " is-selected" : ""}`}>
@@ -331,9 +357,13 @@ export function RecordingRow({
           type="button"
           className={`rec-row__check${selected ? " is-checked" : ""}`}
           onClick={() => onToggleSelect(action.id)}
-          title={selected ? "从串联队列移除" : "加入串联播放队列"}
+          title={selected ? t("row.removeFromQueueTitle") : t("row.addToQueueTitle")}
           aria-pressed={selected}
-          aria-label={selected ? `已选第 ${queueOrder} 位` : `勾选 ${action.name}`}
+          aria-label={
+            selected
+              ? t("row.selectedOrderAria", { order: queueOrder ?? 0 })
+              : t("row.selectActionAria", { name: action.name })
+          }
         >
           {selected && queueOrder != null ? queueOrder : ""}
         </button>
@@ -357,7 +387,7 @@ export function RecordingRow({
                 setEditing(false);
               }
             }}
-            aria-label="动作名称"
+            aria-label={t("row.actionNameAria")}
           />
         ) : (
           <div className="rec-row__title-line">
@@ -365,11 +395,14 @@ export function RecordingRow({
               {action.name}
             </span>
             {action.key && (
-              <span className="key-badge mono" title={`触发 key: ${action.key}`}>
+              <span
+                className="key-badge mono"
+                title={t("row.keyBadgeTitle", { key: action.key })}
+              >
                 {action.key}
               </span>
             )}
-            {isAutoPlay && <span className="auto-badge">开机自播</span>}
+            {isAutoPlay && <span className="auto-badge">{t("row.autoBadge")}</span>}
           </div>
         )}
         {editingSetup && (
@@ -383,11 +416,11 @@ export function RecordingRow({
             }}
           >
             <label className="rec-row__field">
-              <span className="rec-row__field-label">触发 Key</span>
+              <span className="rec-row__field-label">{t("row.fieldKey")}</span>
               <input
                 ref={keyInputRef}
                 className="rec-row__setup-input mono"
-                placeholder="如 dance（留空清除）"
+                placeholder={t("row.fieldKeyPlaceholder")}
                 value={keyDraft}
                 onChange={(e) => setKeyDraft(e.target.value)}
                 onKeyDown={(e) => {
@@ -396,36 +429,36 @@ export function RecordingRow({
                     void saveSetup();
                   }
                 }}
-                aria-label="触发 Key"
+                aria-label={t("row.fieldKeyAria")}
               />
             </label>
             <label className="rec-row__field">
-              <span className="rec-row__field-label">口令（每行一条，1–10 条）</span>
+              <span className="rec-row__field-label">{t("row.fieldPhrases")}</span>
               <textarea
                 className="rec-row__setup-input"
-                placeholder={"如：\n跳个舞\n跳舞"}
+                placeholder={t("row.fieldPhrasesPlaceholder")}
                 rows={2}
                 value={phrasesDraft}
                 onChange={(e) => setPhrasesDraft(e.target.value)}
-                aria-label="口令"
+                aria-label={t("row.fieldPhrasesAria")}
               />
             </label>
             <label className="rec-row__field">
-              <span className="rec-row__field-label">对象词（可选，每行一条）</span>
+              <span className="rec-row__field-label">{t("row.fieldObjects")}</span>
               <textarea
                 className="rec-row__setup-input"
-                placeholder="可选，如：机器人"
+                placeholder={t("row.fieldObjectsPlaceholder")}
                 rows={2}
                 value={objectsDraft}
                 onChange={(e) => setObjectsDraft(e.target.value)}
-                aria-label="对象词"
+                aria-label={t("row.fieldObjectsAria")}
               />
             </label>
             <label className="rec-row__field">
-              <span className="rec-row__field-label">开场白</span>
+              <span className="rec-row__field-label">{t("row.fieldStart")}</span>
               <input
                 className="rec-row__setup-input"
-                placeholder="如 好，看我跳。"
+                placeholder={t("row.fieldStartPlaceholder")}
                 value={startDraft}
                 onChange={(e) => setStartDraft(e.target.value)}
                 onKeyDown={(e) => {
@@ -434,7 +467,7 @@ export function RecordingRow({
                     void saveSetup();
                   }
                 }}
-                aria-label="开场白"
+                aria-label={t("row.fieldStartAria")}
               />
             </label>
             {formError && (
@@ -449,7 +482,7 @@ export function RecordingRow({
                 disabled={savingSetup}
                 onClick={() => void saveSetup()}
               >
-                保存
+                {t("common.save")}
               </button>
               <button
                 type="button"
@@ -457,13 +490,13 @@ export function RecordingRow({
                 disabled={savingSetup}
                 onClick={closeSetup}
               >
-                取消
+                {t("common.cancel")}
               </button>
             </div>
           </div>
         )}
         <div className="rec-row__meta">
-          {fmtDur(action.duration_s)} · {action.frame_count} 帧
+          {fmtDur(action.duration_s)} · {t("common.frames", { count: action.frame_count })}
           {timeTag ? ` · ${timeTag}` : ""}
         </div>
       </div>
@@ -474,21 +507,21 @@ export function RecordingRow({
           className="rec-row__btn rec-row__btn--play"
           onClick={() => void handlePlay("once")}
           disabled={playDisabled}
-          title={playDisabled ? "请先连接从臂" : "平滑过渡并执行一次（无需主臂）"}
+          title={playDisabled ? t("row.connectSlaveFirst") : t("row.playTitle")}
         >
           <PlayIcon size={11} />
-          <span>执行</span>
+          <span>{t("row.play")}</span>
         </button>
         <button
           type="button"
           className="rec-row__btn rec-row__btn--loop"
           onClick={() => void handlePlay("loop")}
           disabled={playDisabled}
-          aria-label="循环"
-          title={playDisabled ? "请先连接从臂" : "平滑过渡并循环执行（无需主臂）"}
+          aria-label={t("row.loop")}
+          title={playDisabled ? t("row.connectSlaveFirst") : t("row.loopTitle")}
         >
           <LoopIcon size={12} />
-          <span className="rec-row__btn-label">循环</span>
+          <span className="rec-row__btn-label">{t("row.loop")}</span>
         </button>
 
         <div className="rec-row__more-wrap" ref={menuRef}>
@@ -496,9 +529,9 @@ export function RecordingRow({
             type="button"
             className="rec-row__more"
             onClick={() => setMenuOpen((v) => !v)}
-            aria-label={`更多操作：${action.name}`}
+            aria-label={t("row.moreAria", { name: action.name })}
             aria-expanded={menuOpen}
-            title="更多操作（重命名 / 开机自播 / 删除）"
+            title={t("row.moreTitle")}
           >
             <MoreIcon size={15} />
           </button>
@@ -514,7 +547,7 @@ export function RecordingRow({
                   setEditing(true);
                 }}
               >
-                重命名动作
+                {t("row.menuRename")}
               </button>
               <button
                 type="button"
@@ -523,7 +556,7 @@ export function RecordingRow({
                 disabled={editDisabled}
                 onClick={openSetup}
               >
-                设置触发 Key
+                {t("row.menuSetKey")}
               </button>
               {onToggleAutoPlay && (
                 <button
@@ -535,7 +568,7 @@ export function RecordingRow({
                     onToggleAutoPlay(action.id);
                   }}
                 >
-                  {isAutoPlay ? "移出开机自播" : "加入开机自播"}
+                  {isAutoPlay ? t("row.menuRemoveAutoPlay") : t("row.menuAddAutoPlay")}
                 </button>
               )}
               {showDelete && (
@@ -546,7 +579,7 @@ export function RecordingRow({
                   disabled={editDisabled}
                   onClick={() => void handleDelete()}
                 >
-                  删除动作...
+                  {t("row.menuDelete")}
                 </button>
               )}
             </div>

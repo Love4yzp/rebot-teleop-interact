@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { useI18n } from "../i18n";
 import type { ActionMeta, SettingsState, StateSnapshot } from "../types";
 import { useConfirm } from "./ConfirmDialog";
 import {
@@ -30,6 +31,7 @@ export function DeviceDrawer({
   onSettingsChange,
   onRefresh,
 }: Props) {
+  const { t } = useI18n();
   const toast = useToast();
   const confirm = useConfirm();
   const [busy, setBusy] = useState(false);
@@ -84,18 +86,21 @@ export function DeviceDrawer({
   async function handleHomeDisable() {
     if (busy || !canHomeDisable) return;
     const ok = await confirm({
-      title: "慢速回零并卸力？",
-      description: "从臂将慢速回到零位并关闭电机力矩（收工防发热）。请确认周围无障碍物。",
-      confirmLabel: "开始回零卸力",
+      title: t("drawer.homeDisableConfirmTitle"),
+      description: t("drawer.homeDisableConfirmDesc"),
+      confirmLabel: t("drawer.homeDisableConfirmBtn"),
     });
     if (!ok) return;
     setBusy(true);
     try {
       await api.homeDisable();
-      toast.push("info", "正在慢速回零并失能...");
+      toast.push("info", t("drawer.homeDisableStartedToast"));
       onClose();
     } catch (e) {
-      toast.push("err", `回零失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("drawer.homeDisableFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     } finally {
       setBusy(false);
     }
@@ -104,21 +109,24 @@ export function DeviceDrawer({
   async function handleRecover() {
     if (busy || !canRecover) return;
     const ok = await confirm({
-      title: "执行电机复位回零？",
-      description: "复位将慢速回零、重新使能并握手所有电机，完成后保持锁定等待确认。",
-      confirmLabel: "开始复位",
+      title: t("paused.recoverConfirmTitle"),
+      description: t("drawer.recoverConfirmDesc"),
+      confirmLabel: t("paused.recoverConfirmBtn"),
     });
     if (!ok) return;
     setBusy(true);
     try {
-      toast.push("info", "开始慢速回零并重新握手电机...");
+      toast.push("info", t("paused.recoverStartToast"));
       onClose();
       const after = await api.recover();
       if (after.mode === "paused" && !after.last_error?.includes("中止")) {
-        toast.push("ok", "复位完成，请确认安全后解除锁定");
+        toast.push("ok", t("drawer.recoverDoneToast"));
       }
     } catch (e) {
-      toast.push("err", `复位失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("paused.recoverFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     } finally {
       setBusy(false);
     }
@@ -130,16 +138,16 @@ export function DeviceDrawer({
     const extName = snapshot.active_external_mode_name;
     if (!isReleased) {
       const ok = await confirm({
-        title: "让出机械臂串口给外部程序？",
-        description: "从臂将先慢速回零失能并关闭串口，后台自动探测暂停（供语音抓取、手眼标定等外部程序使用）。",
-        confirmLabel: "确认让出串口",
+        title: t("drawer.releaseConfirmTitle"),
+        description: t("drawer.releaseConfirmDesc"),
+        confirmLabel: t("drawer.releaseConfirmBtn"),
       });
       if (!ok) return;
     } else if (extId) {
       const ok = await confirm({
-        title: `停止「${extName ?? extId}」并收回串口？`,
-        description: "将停止当前外挂模式并重新接管机械臂串口。",
-        confirmLabel: "停止并收回",
+        title: t("drawer.stopExtConfirmTitle", { name: extName ?? extId }),
+        description: t("drawer.stopExtConfirmDesc"),
+        confirmLabel: t("drawer.stopExtConfirmBtn"),
       });
       if (!ok) return;
     }
@@ -147,13 +155,13 @@ export function DeviceDrawer({
     try {
       if (isReleased && extId) {
         await api.stopExternalMode(extId, true);
-        toast.push("ok", `已停止「${extName ?? extId}」并收回硬件控制权`);
+        toast.push("ok", t("drawer.stoppedExtReclaimedToast", { name: extName ?? extId }));
       } else if (isReleased) {
         await api.claimHardware(false);
-        toast.push("ok", "已收回硬件控制权，正在自动重连");
+        toast.push("ok", t("drawer.reclaimedToast"));
       } else {
         await api.releaseHardware();
-        toast.push("info", "硬件串口已让出");
+        toast.push("info", t("drawer.releasedToast"));
       }
       onRefresh();
       onClose();
@@ -168,11 +176,10 @@ export function DeviceDrawer({
     if (busy || !snapshot) return;
     if (safety) {
       const ok = await confirm({
-        title: "确认关闭速度限幅与跳变急停？",
-        description:
-          "关闭后机械臂将以原始指令速度运动（仅保留 7 轴软限位）。请确保工作半径内无人员与障碍物。",
-        confirmLabel: "确认关闭保护",
-        cancelLabel: "保持开启",
+        title: t("drawer.disableSafetyConfirmTitle"),
+        description: t("drawer.disableSafetyConfirmDesc"),
+        confirmLabel: t("drawer.disableSafetyConfirmBtn"),
+        cancelLabel: t("drawer.disableSafetyCancelBtn"),
         danger: true,
       });
       if (!ok) return;
@@ -182,10 +189,13 @@ export function DeviceDrawer({
       await api.setSafety(!safety);
       toast.push(
         safety ? "warn" : "ok",
-        safety ? "已关闭速度限幅与跳变急停（请注意现场安全）" : "已重新开启全部安全保护",
+        safety ? t("drawer.safetyDisabledToast") : t("drawer.safetyEnabledToast"),
       );
     } catch (e) {
-      toast.push("err", `切换安全保护失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("drawer.safetyFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     } finally {
       setBusy(false);
     }
@@ -197,9 +207,15 @@ export function DeviceDrawer({
         auto_play_enabled: !settings.auto_play_enabled,
       });
       onSettingsChange(next);
-      toast.push("ok", next.auto_play_enabled ? "已开启冷启动自动巡展" : "已关闭开机自动巡展");
+      toast.push(
+        "ok",
+        next.auto_play_enabled ? t("drawer.autoPlayOnToast") : t("drawer.autoPlayOffToast"),
+      );
     } catch (e) {
-      toast.push("err", `设置失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("drawer.settingsFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     }
   }
 
@@ -208,7 +224,10 @@ export function DeviceDrawer({
       const next = await api.updateSettings({ auto_play_delay_s: val });
       onSettingsChange(next);
     } catch (e) {
-      toast.push("err", `更新倒计时失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("drawer.delayFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     }
   }
 
@@ -224,7 +243,10 @@ export function DeviceDrawer({
       const next = await api.updateSettings({ auto_play_action_ids: copy });
       onSettingsChange(next);
     } catch (e) {
-      toast.push("err", `调整顺序失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("drawer.reorderFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     }
   }
 
@@ -237,7 +259,10 @@ export function DeviceDrawer({
       });
       onSettingsChange(next);
     } catch (e) {
-      toast.push("err", `移出失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("drawer.removeAutoFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     }
   }
 
@@ -248,10 +273,13 @@ export function DeviceDrawer({
     setBusy(true);
     try {
       await api.playQueue(ids, "loop");
-      toast.push("ok", `已开始试播开机巡展序列（${ids.length} 个动作 · 循环）`);
+      toast.push("ok", t("drawer.previewStartedToast", { count: ids.length }));
       onClose();
     } catch (e) {
-      toast.push("err", `试播失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("drawer.previewFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     } finally {
       setBusy(false);
     }
@@ -265,7 +293,10 @@ export function DeviceDrawer({
         which === "slave" ? { slave: !slaveOn } : { master: !masterOn },
       );
     } catch (e) {
-      toast.push("err", `Mock 切换失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("drawer.mockFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     } finally {
       setBusy(false);
     }
@@ -277,16 +308,16 @@ export function DeviceDrawer({
         className="drawer"
         role="dialog"
         aria-modal="true"
-        aria-label="设备控制与设置"
+        aria-label={t("drawer.title")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="drawer__head">
-          <span className="drawer__title">设备控制与设置</span>
+          <span className="drawer__title">{t("drawer.title")}</span>
           <button
             type="button"
             className="icon-btn-sm"
             onClick={onClose}
-            aria-label="关闭抽屉"
+            aria-label={t("drawer.closeAria")}
           >
             <XIcon size={15} />
           </button>
@@ -295,13 +326,13 @@ export function DeviceDrawer({
         <div className="drawer__body">
           <section className="drawer-sec">
             <div className="drawer-sec__head">
-              <h4>机械臂维护</h4>
+              <h4>{t("drawer.maintTitle")}</h4>
               <span className="drawer-sec__sub">
                 {slaveOn
                   ? snapshot?.slave_torque_enabled
-                    ? "力矩使能"
-                    : "已卸力"
-                  : "从臂离线"}
+                    ? t("drawer.torqueOn")
+                    : t("drawer.torqueOff")
+                  : t("drawer.slaveOffline")}
               </span>
             </div>
             <button
@@ -310,9 +341,11 @@ export function DeviceDrawer({
               disabled={busy || !canHomeDisable}
               onClick={() => void handleHomeDisable()}
             >
-              <span>慢速回零并卸力</span>
+              <span>{t("drawer.homeDisable")}</span>
               <span className="drawer-action__hint">
-                {snapshot?.slave_torque_enabled ? "收工防发热" : "当前已卸力"}
+                {snapshot?.slave_torque_enabled
+                  ? t("drawer.homeDisableHintOn")
+                  : t("drawer.homeDisableHintOff")}
               </span>
             </button>
             <button
@@ -321,8 +354,8 @@ export function DeviceDrawer({
               disabled={busy || !canRecover}
               onClick={() => void handleRecover()}
             >
-              <span>电机复位回零</span>
-              <span className="drawer-action__hint">回零并重新握手</span>
+              <span>{t("drawer.recover")}</span>
+              <span className="drawer-action__hint">{t("drawer.recoverHint")}</span>
             </button>
             <button
               type="button"
@@ -333,32 +366,30 @@ export function DeviceDrawer({
               <span>
                 {isReleased
                   ? snapshot?.active_external_mode_id
-                    ? "停止外挂并收回串口"
-                    : "收回硬件串口"
-                  : "让出硬件串口"}
+                    ? t("drawer.stopExternalAndReclaim")
+                    : t("drawer.reclaimSerial")
+                  : t("drawer.releaseSerial")}
               </span>
               <span className="drawer-action__hint">
-                {isReleased ? "恢复自动重连" : "移交外部程序"}
+                {isReleased ? t("drawer.reclaimHint") : t("drawer.releaseHint")}
               </span>
             </button>
           </section>
 
           <section className="drawer-sec">
             <div className="drawer-sec__head">
-              <h4>开机自动巡展</h4>
+              <h4>{t("drawer.autoPlayTitle")}</h4>
               <button
                 type="button"
                 className={`toggle-pill${settings.auto_play_enabled ? " is-on" : ""}`}
                 disabled={validAutoActions.length === 0}
                 onClick={() => void handleToggleAutoMaster()}
               >
-                {settings.auto_play_enabled ? "已开启" : "已关闭"}
+                {settings.auto_play_enabled ? t("drawer.enabled") : t("drawer.disabled")}
               </button>
             </div>
             {validAutoActions.length === 0 ? (
-              <p className="drawer-sec__note">
-                暂无开机自播动作。在动作库行末点击「⋯」即可加入巡展序列。
-              </p>
+              <p className="drawer-sec__note">{t("drawer.autoPlayEmpty")}</p>
             ) : (
               <>
                 <div className="auto-list">
@@ -372,7 +403,7 @@ export function DeviceDrawer({
                           className="mini-icon-btn"
                           disabled={i === 0}
                           onClick={() => void handleMoveAutoItem(i, -1)}
-                          aria-label="上移"
+                          aria-label={t("drawer.moveUpAria")}
                         >
                           <ChevronUpIcon size={12} />
                         </button>
@@ -381,7 +412,7 @@ export function DeviceDrawer({
                           className="mini-icon-btn"
                           disabled={i === validAutoActions.length - 1}
                           onClick={() => void handleMoveAutoItem(i, 1)}
-                          aria-label="下移"
+                          aria-label={t("drawer.moveDownAria")}
                         >
                           <ChevronDownIcon size={12} />
                         </button>
@@ -389,7 +420,7 @@ export function DeviceDrawer({
                           type="button"
                           className="mini-icon-btn"
                           onClick={() => void handleRemoveAutoItem(a.id)}
-                          aria-label="移出"
+                          aria-label={t("drawer.removeAria")}
                         >
                           <XIcon size={12} />
                         </button>
@@ -398,8 +429,10 @@ export function DeviceDrawer({
                   ))}
                 </div>
                 <div className="delay-row">
-                  <span>冷启动倒计时</span>
-                  <span className="mono">{delayDraft.toFixed(0)} 秒</span>
+                  <span>{t("drawer.autoPlayDelay")}</span>
+                  <span className="mono">
+                    {t("common.seconds", { count: delayDraft.toFixed(0) })}
+                  </span>
                 </div>
                 <input
                   type="range"
@@ -412,7 +445,7 @@ export function DeviceDrawer({
                   onTouchEnd={() => void handleCommitDelay(delayDraft)}
                   onKeyUp={() => void handleCommitDelay(delayDraft)}
                   className="delay-slider"
-                  aria-label="冷启动倒计时秒数"
+                  aria-label={t("drawer.autoPlayDelayAria")}
                 />
                 <button
                   type="button"
@@ -421,7 +454,7 @@ export function DeviceDrawer({
                   onClick={() => void handlePreviewAutoPlay()}
                 >
                   <LoopIcon size={13} />
-                  <span>一键试播开机巡展序列</span>
+                  <span>{t("drawer.previewAutoPlay")}</span>
                 </button>
               </>
             )}
@@ -429,30 +462,28 @@ export function DeviceDrawer({
 
           <section className={`drawer-sec${!safety ? " drawer-sec--danger" : ""}`}>
             <div className="drawer-sec__head">
-              <h4 className={!safety ? "text-danger" : ""}>安全保护策略</h4>
+              <h4 className={!safety ? "text-danger" : ""}>{t("drawer.safetyTitle")}</h4>
               <span className={`safety-tag${safety ? " is-safe" : " is-off"}`}>
                 <ShieldIcon size={12} />
-                {safety ? "保护开启" : "限速已关"}
+                {safety ? t("drawer.safetyBadgeOn") : t("drawer.safetyBadgeOff")}
               </span>
             </div>
-            <p className="drawer-sec__note">
-              开启时对全部运动模式启用 7 轴软限位、速度斜率限幅与异常跳变自动急停。
-            </p>
+            <p className="drawer-sec__note">{t("drawer.safetyNote")}</p>
             <button
               type="button"
               className={`btn btn--block ${safety ? "btn--danger-outline" : "btn--primary"}`}
               disabled={busy || !snapshot}
               onClick={() => void handleToggleSafety()}
             >
-              {safety ? "关闭限速与跳变急停..." : "重新开启全部安全保护"}
+              {safety ? t("drawer.disableSafetyBtn") : t("drawer.enableSafetyBtn")}
             </button>
           </section>
 
           {snapshot?.mock_mode && (
             <section className="drawer-sec">
               <div className="drawer-sec__head">
-                <h4>Mock 硬件仿真</h4>
-                <span className="drawer-sec__sub">开发测试</span>
+                <h4>{t("drawer.mockTitle")}</h4>
+                <span className="drawer-sec__sub">{t("drawer.mockSub")}</span>
               </div>
               <div className="mock-row">
                 <button
@@ -461,7 +492,9 @@ export function DeviceDrawer({
                   disabled={busy}
                   onClick={() => void handleToggleMock("slave")}
                 >
-                  Mock 从臂：{slaveOn ? "在线" : "离线"}
+                  {t("drawer.mockSlave", {
+                    state: slaveOn ? t("drawer.online") : t("foot.offline"),
+                  })}
                 </button>
                 <button
                   type="button"
@@ -469,7 +502,9 @@ export function DeviceDrawer({
                   disabled={busy}
                   onClick={() => void handleToggleMock("master")}
                 >
-                  Mock 主臂：{masterOn ? "在线" : "离线"}
+                  {t("drawer.mockMaster", {
+                    state: masterOn ? t("drawer.online") : t("foot.offline"),
+                  })}
                 </button>
               </div>
             </section>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, setUnauthorizedHandler } from "./api";
+import { I18nProvider, LangToggle, useI18n } from "./i18n";
 import { useWs } from "./useWs";
 import { playCue } from "./sound";
 import type { ActionMeta, AuthStatus, ExternalModeStatus, SettingsState } from "./types";
@@ -20,20 +21,27 @@ const DEFAULT_SETTINGS: SettingsState = {
 
 export default function App() {
   return (
-    <ToastProvider>
-      <ConfirmProvider>
-        <AppInner />
-      </ConfirmProvider>
-    </ToastProvider>
+    <I18nProvider>
+      <ToastProvider>
+        <ConfirmProvider>
+          <AppInner />
+        </ConfirmProvider>
+      </ToastProvider>
+    </I18nProvider>
   );
 }
 
 function AppInner() {
+  const { lang, t } = useI18n();
   const toast = useToast();
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [loginToken, setLoginToken] = useState("");
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
+
+  useEffect(() => {
+    setLoginError(null);
+  }, [lang]);
 
   const authReady = auth !== null;
   const isAuthenticated = auth !== null && (auth.auth_mode === "open" || auth.authenticated);
@@ -77,7 +85,7 @@ function AppInner() {
     async (e: React.FormEvent) => {
       e.preventDefault();
       if (!loginToken.trim()) {
-        setLoginError("请输入管理员令牌");
+        setLoginError(t("login.emptyToken"));
         return;
       }
       setLoginBusy(true);
@@ -88,12 +96,12 @@ function AppInner() {
         setError(null);
         setAuth(status);
       } catch (err) {
-        setLoginError(err instanceof Error ? err.message : "登录失败");
+        setLoginError(err instanceof Error ? err.message : t("login.failed"));
       } finally {
         setLoginBusy(false);
       }
     },
-    [loginToken],
+    [loginToken, t],
   );
 
   const handleLogout = useCallback(async () => {
@@ -116,29 +124,29 @@ function AppInner() {
   const handlePause = useCallback(async () => {
     try {
       await api.pause();
-      toast.push("info", "已急停 — 从臂保持当前位姿");
+      toast.push("info", t("app.pausedToast"));
     } catch (e) {
-      toast.push("err", `急停失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push("err", t("app.pauseFailed", { err: e instanceof Error ? e.message : String(e) }));
     }
-  }, [toast]);
+  }, [toast, t]);
 
   const handleResume = useCallback(async () => {
     try {
       await api.resume();
-      toast.push("ok", "已解除锁定，回到待机");
+      toast.push("ok", t("app.resumedToast"));
     } catch (e) {
-      toast.push("err", `解除失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push("err", t("app.resumeFailed", { err: e instanceof Error ? e.message : String(e) }));
     }
-  }, [toast]);
+  }, [toast, t]);
 
   const handleCancelAutoPlay = useCallback(async () => {
     try {
       await api.standby();
-      toast.push("info", "已取消开机自动播放");
+      toast.push("info", t("app.autoPlayCancelledToast"));
     } catch (e) {
       toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
     }
-  }, [toast]);
+  }, [toast, t]);
 
   const refresh = useCallback(async () => {
     try {
@@ -216,7 +224,7 @@ function AppInner() {
           e.preventDefault();
           void api
             .stopPlay()
-            .then(() => toast.push("info", "已停止执行"))
+            .then(() => toast.push("info", t("play.stoppedToast")))
             .catch((err) => toast.push("err", String(err)));
         } else if (m === "record") {
           e.preventDefault();
@@ -225,7 +233,7 @@ function AppInner() {
             .then((a) => {
               playCue("record-stop");
               setRecentSavedAction(a);
-              toast.push("ok", `已保存「${a.name}」`);
+              toast.push("ok", t("record.savedShortToast", { name: a.name }));
               void refresh();
             })
             .catch((err) => toast.push("err", String(err)));
@@ -240,7 +248,14 @@ function AppInner() {
           e.preventDefault();
           void api
             .startRecord()
-            .then(() => toast.push("info", m === "follow" ? "开始录制" : "平滑对齐主臂后开始录制..."))
+            .then(() =>
+              toast.push(
+                "info",
+                m === "follow"
+                  ? t("workspace.recordStartFollowToast")
+                  : t("workspace.recordStartAlignShortToast"),
+              ),
+            )
             .catch((err) => toast.push("err", String(err)));
         } else if (m === "record") {
           e.preventDefault();
@@ -249,7 +264,7 @@ function AppInner() {
             .then((a) => {
               playCue("record-stop");
               setRecentSavedAction(a);
-              toast.push("ok", `已保存「${a.name}」`);
+              toast.push("ok", t("record.savedShortToast", { name: a.name }));
               void refresh();
             })
             .catch((err) => toast.push("err", String(err)));
@@ -259,20 +274,20 @@ function AppInner() {
           e.preventDefault();
           void api
             .follow()
-            .then(() => toast.push("ok", "正在平滑对齐主臂进入遥操..."))
+            .then(() => toast.push("ok", t("workspace.teleopEnteringToast")))
             .catch((err) => toast.push("err", String(err)));
         } else if (m === "follow") {
           e.preventDefault();
           void api
             .standby()
-            .then(() => toast.push("info", "已退出遥操，回到待机"))
+            .then(() => toast.push("info", t("workspace.teleopExitedToast")))
             .catch((err) => toast.push("err", String(err)));
         }
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [snapshot, pickerOpen, drawerOpen, handlePause, toast, refresh]);
+  }, [snapshot, pickerOpen, drawerOpen, handlePause, toast, refresh, t]);
 
   const handleToggleAutoPlay = useCallback(
     async (actionId: string) => {
@@ -287,17 +302,21 @@ function AppInner() {
         });
         setSettings(next);
         const act = actions.find((a) => a.id === actionId);
+        const name = act?.name ?? actionId;
         toast.push(
           "ok",
           !exists
-            ? `已将「${act?.name ?? actionId}」加入开机自动循环`
-            : `已从开机自动循环移除「${act?.name ?? actionId}」`,
+            ? t("app.autoPlayAddedToast", { name })
+            : t("app.autoPlayRemovedToast", { name }),
         );
       } catch (e) {
-        toast.push("err", `设置失败：${e instanceof Error ? e.message : String(e)}`);
+        toast.push(
+          "err",
+          t("drawer.settingsFailed", { err: e instanceof Error ? e.message : String(e) }),
+        );
       }
     },
-    [settings, actions, toast],
+    [settings, actions, toast, t],
   );
 
   const mode = snapshot?.mode ?? "offline";
@@ -311,17 +330,21 @@ function AppInner() {
       {needsLogin && (
         <div className="conn-overlay">
           <form className="conn-card login-form" onSubmit={(e) => void handleLogin(e)}>
-            <div className="conn-card__title">需要管理员登录</div>
-            <div className="conn-card__hint">请输入管理员令牌以访问控制台</div>
+            <div className="login-form__head">
+              <span className="brand">rebot-teleop-interact</span>
+              <LangToggle />
+            </div>
+            <div className="conn-card__title">{t("login.title")}</div>
+            <div className="conn-card__hint">{t("login.hint")}</div>
             <input
               type="password"
               className="login-input"
-              placeholder="REBOT_ADMIN_TOKEN"
+              placeholder={t("login.placeholder")}
               value={loginToken}
               onChange={(e) => setLoginToken(e.target.value)}
               autoFocus
               autoComplete="current-password"
-              aria-label="管理员令牌"
+              aria-label={t("login.ariaToken")}
             />
             {loginError && (
               <div className="login-error" role="alert">
@@ -329,7 +352,7 @@ function AppInner() {
               </div>
             )}
             <button type="submit" className="login-btn" disabled={loginBusy}>
-              {loginBusy ? "登录中..." : "登录"}
+              {loginBusy ? t("login.submitting") : t("login.submit")}
             </button>
           </form>
         </div>
@@ -339,8 +362,8 @@ function AppInner() {
         <div className="conn-overlay">
           <div className="conn-card">
             <div className="conn-card__spinner" />
-            <div className="conn-card__title">正在连接到机器人服务...</div>
-            <div className="conn-card__hint">如果一直无法连接，请检查后端是否在运行</div>
+            <div className="conn-card__title">{t("conn.title")}</div>
+            <div className="conn-card__hint">{t("conn.hint")}</div>
           </div>
         </div>
       )}
@@ -364,7 +387,7 @@ function AppInner() {
                 type="button"
                 className="error-banner__close"
                 onClick={() => setError(null)}
-                aria-label="关闭"
+                aria-label={t("common.close")}
               >
                 ✕
               </button>

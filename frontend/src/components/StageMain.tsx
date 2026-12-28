@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { api } from "../api";
+import { localizeHardwareHint, useI18n } from "../i18n";
 import type {
   ActionMeta,
   ExternalModeStatus,
@@ -61,6 +62,7 @@ export function StageMain({
   onOpenPicker,
   onPause,
 }: Props) {
+  const { t } = useI18n();
   const toast = useToast();
   const confirm = useConfirm();
   const [releasedBusy, setReleasedBusy] = useState(false);
@@ -94,38 +96,47 @@ export function StageMain({
       <div className="stage-panel stage-panel--center">
         <div className="mode-indicator">
           <div className="mode-indicator__title" style={{ color: "var(--accent-rec)" }}>
-            录制中
+            {t("record.title")}
           </div>
-          <div className="mode-indicator__subtitle">主臂 → 从臂 30Hz 同步录制</div>
+          <div className="mode-indicator__subtitle">{t("record.subtitle")}</div>
         </div>
         <div className="big-stat">
           <div className="big-stat__main" style={{ color: "var(--accent-rec)" }}>
             {elapsed.toFixed(1)}
             <span className="big-stat__unit">s</span>
           </div>
-          <div className="big-stat__sub">{snapshot.recording_frames ?? 0} 帧</div>
+          <div className="big-stat__sub">
+            {t("common.frames", { count: snapshot.recording_frames ?? 0 })}
+          </div>
         </div>
         <div className="focus-actions">
           <button
             type="button"
             className="btn btn--danger btn--lg"
-            aria-label="停止录制"
+            aria-label={t("record.stopAria")}
             onClick={async () => {
               try {
                 const a = await api.stopRecord();
                 toast.push(
                   "ok",
-                  `已保存「${a.name}」(${a.frame_count} 帧 / ${a.duration_s.toFixed(1)}s)`,
+                  t("record.savedToast", {
+                    name: a.name,
+                    frames: a.frame_count,
+                    duration: a.duration_s.toFixed(1),
+                  }),
                 );
                 onRecordedAction(a);
                 onChange();
               } catch (e) {
-                toast.push("err", `停止失败：${e instanceof Error ? e.message : String(e)}`);
+                toast.push(
+                  "err",
+                  t("record.stopFailed", { err: e instanceof Error ? e.message : String(e) }),
+                );
               }
             }}
           >
             <StopIcon size={14} />
-            <span>停止并保存</span>
+            <span>{t("record.stopAndSave")}</span>
             <kbd className="kbd">SPACE / R</kbd>
           </button>
           <button
@@ -134,15 +145,18 @@ export function StageMain({
             onClick={async () => {
               try {
                 await api.discardRecord();
-                toast.push("info", "已丢弃本次录制");
+                toast.push("info", t("record.discardedToast"));
                 onChange();
               } catch (e) {
-                toast.push("err", `丢弃失败：${e instanceof Error ? e.message : String(e)}`);
+                toast.push(
+                  "err",
+                  t("record.discardFailed", { err: e instanceof Error ? e.message : String(e) }),
+                );
               }
             }}
           >
             <XIcon size={14} />
-            <span>丢弃本次</span>
+            <span>{t("record.discard")}</span>
           </button>
         </div>
       </div>
@@ -154,20 +168,23 @@ export function StageMain({
     const kind = snapshot.transition_kind;
     const title =
       kind === "to_follow"
-        ? "平滑对齐主臂"
+        ? t("trans.toFollow")
         : kind === "to_record"
-          ? "对齐主臂准备录制"
+          ? t("trans.toRecord")
           : kind === "to_home"
-            ? "慢速回零"
-            : "平滑起步";
+            ? t("trans.toHome")
+            : t("trans.toAction");
     const sub =
       kind === "to_action"
         ? `${target?.name ?? "—"}${
             snapshot.active_queue_ids.length > 1
-              ? ` · 第 ${snapshot.active_queue_index + 1} / ${snapshot.active_queue_ids.length} 段`
+              ? t("trans.queueSegment", {
+                  current: snapshot.active_queue_index + 1,
+                  total: snapshot.active_queue_ids.length,
+                })
               : ""
           }`
-        : "安全限速过渡中，可随时取消";
+        : t("trans.subtitle");
     const progress = snapshot.transition_progress ?? 0;
 
     return (
@@ -190,18 +207,18 @@ export function StageMain({
         <button
           type="button"
           className="btn btn--ghost btn--lg"
-          aria-label="取消"
+          aria-label={t("common.cancel")}
           onClick={async () => {
             try {
               await api.standby();
-              toast.push("info", "已取消并回到待机");
+              toast.push("info", t("trans.cancelledToast"));
             } catch (e) {
               toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
             }
           }}
         >
           <StopIcon size={14} />
-          <span>取消并回待机</span>
+          <span>{t("trans.cancelAndStandby")}</span>
         </button>
       </div>
     );
@@ -225,7 +242,7 @@ export function StageMain({
     return (
       <div className="stage-panel stage-panel--center">
         {qLen > 1 && (
-          <div className="queue-stepper" aria-label="串联播放进度">
+          <div className="queue-stepper" aria-label={t("play.queueStepperAria")}>
             {queueIds.map((id, i) => {
               const item = actions.find((a) => a.id === id);
               const stateCls =
@@ -247,12 +264,12 @@ export function StageMain({
 
         <div className="mode-indicator">
           <div className="mode-indicator__title" style={{ color: "var(--accent-play)" }}>
-            执行中{snapshot.safety_enabled ? " · 安全保护开启" : " · 限速已关"}
+            {snapshot.safety_enabled ? t("play.titleSafe") : t("play.titleUnsafe")}
           </div>
           <div className="mode-indicator__subtitle">
             {action?.name ?? snapshot.active_action_id ?? "—"}
-            {qLen > 1 ? ` · 第 ${qIdx + 1} / ${qLen} 段` : ""}
-            {!snapshot.master_connected ? " · 纯从臂模式" : ""}
+            {qLen > 1 ? t("trans.queueSegment", { current: qIdx + 1, total: qLen }) : ""}
+            {!snapshot.master_connected ? t("play.slaveOnlyTag") : ""}
           </div>
         </div>
 
@@ -266,7 +283,9 @@ export function StageMain({
             {isLoop && (
               <span className="loop-badge">
                 <LoopIcon size={12} />
-                <span>{loopCount > 0 ? `第 ${loopCount} 圈` : "循环中"}</span>
+                <span>
+                  {loopCount > 0 ? t("play.loopCycle", { count: loopCount }) : t("play.looping")}
+                </span>
               </span>
             )}
           </div>
@@ -279,24 +298,24 @@ export function StageMain({
         <button
           type="button"
           className="btn btn--danger-outline btn--lg"
-          aria-label="停止执行"
+          aria-label={t("play.stopAria")}
           onClick={async () => {
             try {
               await api.stopPlay();
-              toast.push("info", "已停止执行");
+              toast.push("info", t("play.stoppedToast"));
             } catch (e) {
               toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
             }
           }}
         >
           <StopIcon size={14} />
-          <span>停止并回待机</span>
+          <span>{t("play.stopAndStandby")}</span>
           <kbd className="kbd">SPACE</kbd>
         </button>
 
         {quickSwitchActions.length > 0 && (
           <div className="quick-switch">
-            <span className="quick-switch__label">快速切动作</span>
+            <span className="quick-switch__label">{t("play.quickSwitch")}</span>
             <div className="quick-switch__btns">
               {quickSwitchActions.map((a) => (
                 <button
@@ -306,11 +325,13 @@ export function StageMain({
                   onClick={async () => {
                     try {
                       await api.play(a.id, snapshot.active_play_mode ?? "once");
-                      toast.push("ok", `平滑切换到「${a.name}」`);
+                      toast.push("ok", t("play.switchedToast", { name: a.name }));
                     } catch (err) {
                       toast.push(
                         "err",
-                        `切换失败：${err instanceof Error ? err.message : String(err)}`,
+                        t("play.switchFailed", {
+                          err: err instanceof Error ? err.message : String(err),
+                        }),
                       );
                     }
                   }}
@@ -334,7 +355,7 @@ export function StageMain({
       <div className="stage-panel stage-panel--center">
         <div className="paused-stage">
           <div className="paused-stage__title">
-            {recovering ? "安全复位执行中" : "急停已锁定"}
+            {recovering ? t("paused.recoveringTitle") : t("paused.title")}
           </div>
 
           {recovering ? (
@@ -345,22 +366,24 @@ export function StageMain({
                 >
                   {phase !== "homing" && <CheckIcon size={12} />}
                   <span>
-                    1. 慢速回零{phase === "homing" ? ` (${rPct}%)` : ""}
+                    {t("paused.stepHoming", { pct: phase === "homing" ? ` (${rPct}%)` : "" })}
                   </span>
                 </span>
                 <span className="queue-stepper__arrow">→</span>
                 <span
                   className={`queue-step${phase === "handshake" ? " is-current" : ""}`}
                 >
-                  <span>2. 重新握手电机</span>
+                  <span>{t("paused.stepHandshake")}</span>
                 </span>
                 <span className="queue-stepper__arrow">→</span>
                 <span className="queue-step">
-                  <span>3. 保持锁定等待确认</span>
+                  <span>{t("paused.stepLocked")}</span>
                 </span>
               </div>
               <div className="paused-stage__hint">
-                中止复位将立即切断运动并<b>保持急停锁定</b>，不会直接解锁机械臂。
+                {t("paused.abortHintPrefix")}
+                <b>{t("paused.abortHintStrong")}</b>
+                {t("paused.abortHintSuffix")}
               </div>
               <div className="paused-stage__actions">
                 <button
@@ -369,7 +392,7 @@ export function StageMain({
                   onClick={onPause}
                 >
                   <StopIcon size={14} />
-                  <span>中止复位并保持锁定</span>
+                  <span>{t("paused.abortBtn")}</span>
                   <kbd className="kbd">ESC</kbd>
                 </button>
               </div>
@@ -377,12 +400,12 @@ export function StageMain({
           ) : (
             <>
               <div className="paused-stage__hint">
-                从臂已停止接收运动指令并保持在当前位姿。
+                {t("paused.hintLine1")}
                 <br />
                 {snapshot.last_error ? (
                   <span style={{ color: "var(--accent-rec)" }}>{snapshot.last_error}</span>
                 ) : (
-                  "确认周围安全后，点击「回到待机」解除锁定。"
+                  t("paused.hintLine2")
                 )}
               </div>
               <div className="paused-stage__actions">
@@ -392,14 +415,14 @@ export function StageMain({
                   onClick={async () => {
                     try {
                       await api.resume();
-                      toast.push("ok", "已解除锁定，回到待机");
+                      toast.push("ok", t("app.resumedToast"));
                     } catch (e) {
                       toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
                     }
                   }}
                 >
                   <PlayIcon size={14} />
-                  <span>确认安全，回到待机</span>
+                  <span>{t("paused.resumeBtn")}</span>
                 </button>
                 {snapshot.slave_connected && (
                   <button
@@ -407,23 +430,28 @@ export function StageMain({
                     className="paused-stage__recover"
                     onClick={async () => {
                       const ok = await confirm({
-                        title: "执行电机复位回零？",
-                        description: "将慢速回零并重新握手所有电机，完成后保持锁定等待确认。",
-                        confirmLabel: "开始复位",
+                        title: t("paused.recoverConfirmTitle"),
+                        description: t("paused.recoverConfirmDesc"),
+                        confirmLabel: t("paused.recoverConfirmBtn"),
                       });
                       if (!ok) return;
                       try {
-                        toast.push("info", "开始慢速回零并重新握手电机...");
+                        toast.push("info", t("paused.recoverStartToast"));
                         const after = await api.recover();
                         if (after.mode === "paused" && !after.last_error?.includes("中止")) {
-                          toast.push("ok", "复位完成，请确认安全后回到待机");
+                          toast.push("ok", t("paused.recoverDoneToast"));
                         }
                       } catch (e) {
-                        toast.push("err", `复位失败：${e instanceof Error ? e.message : String(e)}`);
+                        toast.push(
+                          "err",
+                          t("paused.recoverFailed", {
+                            err: e instanceof Error ? e.message : String(e),
+                          }),
+                        );
                       }
                     }}
                   >
-                    电机复位回零
+                    {t("paused.recoverBtn")}
                   </button>
                 )}
               </div>
@@ -437,22 +465,23 @@ export function StageMain({
   if (snapshot.mode === "released") {
     const activeExtId = snapshot.active_external_mode_id;
     const activeExt = externalModes.find((m) => m.id === activeExtId) ?? null;
-    const activeName = snapshot.active_external_mode_name ?? activeExt?.name ?? activeExtId;
+    const activeName = snapshot.active_external_mode_name ?? activeExt?.name ?? activeExtId ?? "";
     return (
       <div className="stage-panel stage-panel--center">
         <div className="paused-stage">
           <div className="paused-stage__title" style={{ color: "var(--accent-released)" }}>
-            {activeExtId ? `外挂模式运行中：${activeName}` : "硬件串口已让出"}
+            {activeExtId
+              ? t("released.externalTitle", { name: activeName })
+              : t("released.title")}
           </div>
           <div className="paused-stage__hint">
             {activeExtId ? (
               <>
-                {activeExt?.description ||
-                  "机械臂硬件控制权已交接给当前外挂模式，本服务已暂停串口探测。"}
+                {activeExt?.description || t("released.externalDefaultDesc")}
                 {activeExt?.detail ? (
                   <>
                     <br />
-                    <span>状态：{activeExt.detail}</span>
+                    <span>{t("released.statusDetail", { detail: activeExt.detail })}</span>
                   </>
                 ) : null}
                 {activeExt?.last_error ? (
@@ -464,9 +493,9 @@ export function StageMain({
               </>
             ) : (
               <>
-                从臂已慢速回零失能，串口已释放，后台自动探测已暂停。
+                {t("released.hintLine1")}
                 <br />
-                现在可以启动外部 Demo（如语音抓取、手眼标定）；用完后点下方收回控制权。
+                {t("released.hintLine2")}
               </>
             )}
           </div>
@@ -479,7 +508,7 @@ export function StageMain({
                 rel="noreferrer"
               >
                 <ExternalLinkIcon size={14} />
-                <span>打开外挂界面</span>
+                <span>{t("released.openExternalUi")}</span>
               </a>
             )}
             {activeExtId ? (
@@ -492,39 +521,13 @@ export function StageMain({
                     setReleasedBusy(true);
                     try {
                       await api.stopExternalMode(activeExtId, true);
-                      toast.push("ok", `已停止「${activeName}」并收回机械臂控制权`);
-                    } catch (e) {
-                      toast.push("err", `停止失败：${e instanceof Error ? e.message : String(e)}`);
-                    } finally {
-                      onChange();
-                      setReleasedBusy(false);
-                    }
-                  }}
-                >
-                  <StopIcon size={14} />
-                  <span>停止外挂并收回机械臂</span>
-                </button>
-                <button
-                  type="button"
-                  className="paused-stage__recover"
-                  disabled={releasedBusy}
-                  title="仅在确认外部程序已彻底关闭且不再占用串口时使用"
-                  onClick={async () => {
-                    const ok = await confirm({
-                      title: "强制收回机械臂串口？",
-                      description: `请确认「${activeName}」已在宿主机彻底退出且不再占用串口。强制收回将立即重新打开串口。`,
-                      confirmLabel: "确认强制收回",
-                      danger: true,
-                    });
-                    if (!ok) return;
-                    setReleasedBusy(true);
-                    try {
-                      await api.claimHardware(true);
-                      toast.push("ok", "已强制收回硬件控制权");
+                      toast.push("ok", t("released.stoppedExternalToast", { name: activeName }));
                     } catch (e) {
                       toast.push(
                         "err",
-                        `强制收回失败：${e instanceof Error ? e.message : String(e)}`,
+                        t("released.stopExternalFailed", {
+                          err: e instanceof Error ? e.message : String(e),
+                        }),
                       );
                     } finally {
                       onChange();
@@ -532,7 +535,40 @@ export function StageMain({
                     }
                   }}
                 >
-                  强制收回串口
+                  <StopIcon size={14} />
+                  <span>{t("released.stopExternalReclaim")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="paused-stage__recover"
+                  disabled={releasedBusy}
+                  title={t("released.forceReclaimTitle")}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: t("released.forceReclaimConfirmTitle"),
+                      description: t("released.forceReclaimConfirmDesc", { name: activeName }),
+                      confirmLabel: t("released.forceReclaimConfirmBtn"),
+                      danger: true,
+                    });
+                    if (!ok) return;
+                    setReleasedBusy(true);
+                    try {
+                      await api.claimHardware(true);
+                      toast.push("ok", t("released.forceReclaimedToast"));
+                    } catch (e) {
+                      toast.push(
+                        "err",
+                        t("released.forceReclaimFailed", {
+                          err: e instanceof Error ? e.message : String(e),
+                        }),
+                      );
+                    } finally {
+                      onChange();
+                      setReleasedBusy(false);
+                    }
+                  }}
+                >
+                  {t("released.forceReclaim")}
                 </button>
               </>
             ) : (
@@ -544,9 +580,14 @@ export function StageMain({
                   setReleasedBusy(true);
                   try {
                     await api.claimHardware(false);
-                    toast.push("ok", "已收回控制权，正在自动重连机械臂");
+                    toast.push("ok", t("released.reclaimedToast"));
                   } catch (e) {
-                    toast.push("err", `收回失败：${e instanceof Error ? e.message : String(e)}`);
+                    toast.push(
+                      "err",
+                      t("released.reclaimFailed", {
+                        err: e instanceof Error ? e.message : String(e),
+                      }),
+                    );
                   } finally {
                     onChange();
                     setReleasedBusy(false);
@@ -554,13 +595,13 @@ export function StageMain({
                 }}
               >
                 <PlayIcon size={14} />
-                <span>收回硬件控制权</span>
+                <span>{t("released.reclaim")}</span>
               </button>
             )}
           </div>
           {!activeExtId && externalModes.length > 0 && (
             <div className="ext-modes ext-modes--released">
-              <div className="ext-modes__title">直接拉起已配置外挂模式</div>
+              <div className="ext-modes__title">{t("released.launchConfigured")}</div>
               <div className="ext-modes__list">
                 {externalModes.map((m) => (
                   <button
@@ -572,7 +613,7 @@ export function StageMain({
                       setReleasedBusy(true);
                       try {
                         await api.startExternalMode(m.id);
-                        toast.push("ok", `已启动外挂模式「${m.name}」`);
+                        toast.push("ok", t("released.startedExternalToast", { name: m.name }));
                       } catch (e) {
                         toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
                       } finally {
@@ -582,7 +623,7 @@ export function StageMain({
                     }}
                   >
                     <PlayIcon size={12} />
-                    <span>启动 {m.name}</span>
+                    <span>{t("released.startMode", { name: m.name })}</span>
                   </button>
                 ))}
               </div>
@@ -599,9 +640,9 @@ export function StageMain({
     <div className="stage-panel stage-panel--center">
       <div className="mode-indicator">
         <div className="mode-indicator__title" style={{ color: "var(--accent-return)" }}>
-          平滑回到遥操
+          {t("return.title")}
         </div>
-        <div className="mode-indicator__subtitle">正在追随主臂当前位姿...</div>
+        <div className="mode-indicator__subtitle">{t("return.subtitle")}</div>
       </div>
       <div className="progress-wrap">
         <div className="progress-bar">
@@ -612,18 +653,18 @@ export function StageMain({
       <button
         type="button"
         className="btn btn--ghost btn--lg"
-        aria-label="停止并回待机"
+        aria-label={t("play.stopAndStandby")}
         onClick={async () => {
           try {
             await api.standby();
-            toast.push("info", "已回到待机");
+            toast.push("info", t("return.standbyToast"));
           } catch (e) {
             toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
           }
         }}
       >
         <StopIcon size={14} />
-        <span>停止并回待机</span>
+        <span>{t("play.stopAndStandby")}</span>
       </button>
     </div>
   );
@@ -658,6 +699,7 @@ function WorkspaceStage({
   onToggleAutoPlay: (actionId: string) => void;
   onOpenPicker: () => void;
 }) {
+  const { lang, t } = useI18n();
   const toast = useToast();
   const confirm = useConfirm();
   const [filterText, setFilterText] = useState("");
@@ -705,10 +747,16 @@ function WorkspaceStage({
       );
       toast.push(
         "ok",
-        `平滑启动串联序列（${selectedActions.length} 个动作${mode === "loop" ? " · 循环" : ""}）`,
+        t("lib.queueStarted", {
+          count: selectedActions.length,
+          loopTag: mode === "loop" ? t("banner.loopTag") : "",
+        }),
       );
     } catch (e) {
-      toast.push("err", `串联执行失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("lib.queueFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     } finally {
       setBusy(false);
     }
@@ -719,9 +767,15 @@ function WorkspaceStage({
     setBusy(true);
     try {
       await api.startRecord();
-      toast.push("info", isFollow ? "开始录制" : "平滑对齐主臂后自动开始录制...");
+      toast.push(
+        "info",
+        isFollow ? t("workspace.recordStartFollowToast") : t("workspace.recordStartAlignToast"),
+      );
     } catch (e) {
-      toast.push("err", `录制失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("workspace.recordFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     } finally {
       setBusy(false);
     }
@@ -732,10 +786,10 @@ function WorkspaceStage({
     try {
       if (isFollow) {
         await api.standby();
-        toast.push("info", "已退出遥操，回到待机");
+        toast.push("info", t("workspace.teleopExitedToast"));
       } else {
         await api.follow();
-        toast.push("ok", "正在平滑对齐主臂进入遥操...");
+        toast.push("ok", t("workspace.teleopEnteringToast"));
       }
     } catch (e) {
       toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
@@ -748,11 +802,13 @@ function WorkspaceStage({
     ? actions.find((a) => a.id === recentSavedAction.id) ?? recentSavedAction
     : null;
 
+  const localizedHint = localizeHardwareHint(snapshot.hardware_status_hint, lang);
+
   return (
     <div className="stage-panel stage-panel--follow">
       <section className="control-card">
         <div className="card-head">
-          <span className="card-head__title">操控模式</span>
+          <span className="card-head__title">{t("workspace.modeCardTitle")}</span>
           <span
             className="card-head__badge"
             style={{
@@ -763,16 +819,25 @@ function WorkspaceStage({
                   : "var(--accent-standby)",
             }}
           >
-            {isFollow ? "遥操跟随中" : isOffline ? "等待从臂" : canTeleop ? "双臂在线" : "纯从臂就绪"}
+            {isFollow
+              ? t("workspace.badgeFollow")
+              : isOffline
+                ? t("workspace.badgeOffline")
+                : canTeleop
+                  ? t("workspace.badgeDual")
+                  : t("workspace.badgeSlaveOnly")}
           </span>
         </div>
 
         {masterDelta && (
           <div className="delta-card">
-            <span className="delta-card__label">主从最大偏差</span>
+            <span className="delta-card__label">{t("workspace.masterDeltaLabel")}</span>
             <span className="delta-card__val">
-              {masterDelta.label} {masterDelta.deltaDeg.toFixed(1)}° · 对齐约{" "}
-              {masterDelta.estAlignS.toFixed(1)}s
+              {t("workspace.masterDeltaVal", {
+                label: masterDelta.label,
+                deg: masterDelta.deltaDeg.toFixed(1),
+                sec: masterDelta.estAlignS.toFixed(1),
+              })}
             </span>
           </div>
         )}
@@ -785,13 +850,13 @@ function WorkspaceStage({
             onClick={() => void handleToggleTeleop()}
             title={
               isFollow
-                ? "停止主从跟随，安全回到待机（快捷键 T）"
+                ? t("workspace.exitTeleopTitle")
                 : canTeleop
-                  ? "平滑对齐主臂并进入遥操（快捷键 T）"
-                  : "需要同时连接主臂和从臂才能开启遥操"
+                  ? t("workspace.startTeleopTitle")
+                  : t("workspace.needBothArmsTitle")
             }
           >
-            <span>{isFollow ? "退出遥操（回到待机）" : "开启主从遥操"}</span>
+            <span>{isFollow ? t("workspace.exitTeleop") : t("workspace.startTeleop")}</span>
             {canTeleop && <kbd className="kbd">T</kbd>}
           </button>
 
@@ -800,11 +865,11 @@ function WorkspaceStage({
             className="cta-btn cta-btn--rec"
             disabled={!canTeleop || busy}
             onClick={() => void handleStartRecord()}
-            title={canTeleop ? "开始录制新动作（快捷键 R）" : "连接主臂后可录制新动作"}
+            title={canTeleop ? t("workspace.startRecordTitle") : t("workspace.recordNeedMasterTitle")}
           >
             <span className="cta-btn__inner">
               <RecordIcon size={13} />
-              <span>{canTeleop ? "开始录制动作" : "录制（需连接主臂）"}</span>
+              <span>{canTeleop ? t("workspace.startRecord") : t("workspace.recordNeedMaster")}</span>
             </span>
             {canTeleop && <kbd className="kbd">R</kbd>}
           </button>
@@ -812,7 +877,7 @@ function WorkspaceStage({
 
         {externalModes.length > 0 && (
           <div className="ext-modes">
-            <div className="ext-modes__title">外挂扩展模式</div>
+            <div className="ext-modes__title">{t("workspace.extSectionTitle")}</div>
             <div className="ext-modes__list">
               {externalModes.map((m) => (
                 <div key={m.id} className="ext-mode-card">
@@ -831,7 +896,7 @@ function WorkspaceStage({
                         href={m.ui_url}
                         target="_blank"
                         rel="noreferrer"
-                        title="在新标签页打开外挂界面"
+                        title={t("workspace.extOpenNewTab")}
                       >
                         <ExternalLinkIcon size={13} />
                       </a>
@@ -845,7 +910,7 @@ function WorkspaceStage({
                           setBusy(true);
                           try {
                             await api.stopExternalMode(m.id, true);
-                            toast.push("ok", `已停止「${m.name}」`);
+                            toast.push("ok", t("workspace.extStoppedToast", { name: m.name }));
                           } catch (e) {
                             toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
                           } finally {
@@ -854,7 +919,7 @@ function WorkspaceStage({
                           }
                         }}
                       >
-                        停止
+                        {t("workspace.extStop")}
                       </button>
                     ) : (
                       <button
@@ -863,17 +928,17 @@ function WorkspaceStage({
                         disabled={busy}
                         onClick={async () => {
                           const ok = await confirm({
-                            title: `切换到「${m.name}」？`,
+                            title: t("workspace.extSwitchConfirmTitle", { name: m.name }),
                             description: m.requires_release
-                              ? "切换前会先让从臂慢速回零失能并移交串口给外挂程序。"
-                              : `确认启动外挂模式「${m.name}」？`,
-                            confirmLabel: "确认切换",
+                              ? t("workspace.extSwitchReleaseDesc")
+                              : t("workspace.extSwitchDirectDesc", { name: m.name }),
+                            confirmLabel: t("workspace.extSwitchConfirmBtn"),
                           });
                           if (!ok) return;
                           setBusy(true);
                           try {
                             await api.startExternalMode(m.id);
-                            toast.push("ok", `已切换到「${m.name}」`);
+                            toast.push("ok", t("workspace.extSwitchedToast", { name: m.name }));
                           } catch (e) {
                             toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
                           } finally {
@@ -882,7 +947,7 @@ function WorkspaceStage({
                           }
                         }}
                       >
-                        切换
+                        {t("workspace.extSwitch")}
                       </button>
                     )}
                   </div>
@@ -893,8 +958,7 @@ function WorkspaceStage({
         )}
 
         <div className="control-card__hint">
-          {snapshot.hardware_status_hint ??
-            "所有动作均启用 7 轴软限位、平滑起步与跳变急停保护。维护与开机自播配置位于右上角「设备与设置」。"}
+          {localizedHint ?? t("workspace.defaultHint")}
         </div>
       </section>
 
@@ -903,7 +967,7 @@ function WorkspaceStage({
           <div className="review-banner">
             <div className="review-banner__info">
               <div className="review-banner__title">
-                刚录制完成：
+                {t("review.justRecorded")}
                 {renamingSaved ? (
                   <input
                     className="review-banner__input"
@@ -916,12 +980,14 @@ function WorkspaceStage({
                         if (next && next !== liveSaved.name) {
                           try {
                             await api.rename(liveSaved.id, next);
-                            toast.push("ok", `已重命名为「${next}」`);
+                            toast.push("ok", t("row.renamedToast", { name: next }));
                             onChange();
                           } catch (err) {
                             toast.push(
                               "err",
-                              `重命名失败：${err instanceof Error ? err.message : String(err)}`,
+                              t("row.renameFailed", {
+                                err: err instanceof Error ? err.message : String(err),
+                              }),
                             );
                           }
                         }
@@ -933,11 +999,11 @@ function WorkspaceStage({
                     onBlur={() => setRenamingSaved(false)}
                   />
                 ) : (
-                  <span>「{liveSaved.name}」</span>
+                  <span>{lang === "zh" ? `「${liveSaved.name}」` : `"${liveSaved.name}"`}</span>
                 )}
               </div>
               <div className="review-banner__meta">
-                {fmtDur(liveSaved.duration_s)} · {liveSaved.frame_count} 帧
+                {fmtDur(liveSaved.duration_s)} · {t("common.frames", { count: liveSaved.frame_count })}
               </div>
             </div>
             <div className="review-banner__actions">
@@ -955,7 +1021,7 @@ function WorkspaceStage({
                 }}
               >
                 <PlayIcon size={11} />
-                <span>立即试播</span>
+                <span>{t("review.previewNow")}</span>
               </button>
               <button
                 type="button"
@@ -965,7 +1031,7 @@ function WorkspaceStage({
                   setRenamingSaved(true);
                 }}
               >
-                重命名
+                {t("review.rename")}
               </button>
               <button
                 type="button"
@@ -975,19 +1041,19 @@ function WorkspaceStage({
                     await api.remove(liveSaved.id);
                     onDismissSaved();
                     onChange();
-                    toast.push("info", `已丢弃「${liveSaved.name}」`);
+                    toast.push("info", t("review.discardedToast", { name: liveSaved.name }));
                   } catch (e) {
                     toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
                   }
                 }}
               >
-                丢弃重录
+                {t("review.discardRerecord")}
               </button>
               <button
                 type="button"
                 className="mini-icon-btn"
                 onClick={onDismissSaved}
-                aria-label="关闭快审条"
+                aria-label={t("review.dismissAria")}
               >
                 <XIcon size={13} />
               </button>
@@ -997,17 +1063,15 @@ function WorkspaceStage({
 
         <div className="quick-library__header">
           <div>
-            <div className="quick-library__title">动作库（{actions.length}）</div>
-            <div className="quick-library__sub">
-              纯从臂可执行 · 勾选左侧序号可串联播放
-            </div>
+            <div className="quick-library__title">{t("lib.title", { count: actions.length })}</div>
+            <div className="quick-library__sub">{t("lib.sub")}</div>
           </div>
           <div className="quick-library__header-actions">
             <label className="search-field">
               <SearchIcon size={13} />
               <input
                 className="search-field__input"
-                placeholder="筛选动作..."
+                placeholder={t("lib.filterPlaceholder")}
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
               />
@@ -1018,7 +1082,7 @@ function WorkspaceStage({
                 className="btn btn--ghost btn--sm"
                 onClick={onOpenPicker}
               >
-                全部 {actions.length}
+                {t("lib.showAll", { count: actions.length })}
               </button>
             )}
           </div>
@@ -1038,7 +1102,9 @@ function WorkspaceStage({
                   )}
                 </span>
               ))}
-              <span className="queue-bar__dur">共 {fmtDur(totalSelectedDur)}</span>
+              <span className="queue-bar__dur">
+                {t("lib.totalDur", { dur: fmtDur(totalSelectedDur) })}
+              </span>
             </div>
             <div className="queue-bar__actions">
               <button
@@ -1046,7 +1112,7 @@ function WorkspaceStage({
                 className="rec-row__btn rec-row__btn--ghost"
                 onClick={onClearSelection}
               >
-                清空
+                {t("lib.clearSelection")}
               </button>
               <button
                 type="button"
@@ -1055,7 +1121,7 @@ function WorkspaceStage({
                 onClick={() => void handlePlayQueue("loop")}
               >
                 <LoopIcon size={12} />
-                <span>串联循环</span>
+                <span>{t("lib.loopQueue")}</span>
               </button>
               <button
                 type="button"
@@ -1064,7 +1130,7 @@ function WorkspaceStage({
                 onClick={() => void handlePlayQueue("once")}
               >
                 <PlayIcon size={11} />
-                <span>串联执行</span>
+                <span>{t("lib.playQueue")}</span>
               </button>
             </div>
           </div>
@@ -1073,8 +1139,8 @@ function WorkspaceStage({
         {visibleActions.length === 0 ? (
           <div className="quick-library__empty">
             {filterText.trim()
-              ? `没有匹配「${filterText.trim()}」的动作`
-              : "还没有录制动作。接上主臂按 R 录一段，或用脚本导入已有 LeRobot 录制。"}
+              ? t("lib.noMatch", { query: filterText.trim() })
+              : t("lib.empty")}
           </div>
         ) : (
           <div className="quick-library__list">

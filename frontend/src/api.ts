@@ -1,3 +1,4 @@
+import { getCurrentLang, translate, type Lang } from "./i18n";
 import type {
   ActionInvocation,
   ActionMeta,
@@ -27,12 +28,109 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Localize known backend API error codes and messages for English UI while
+ * keeping backend Chinese error messages intact in Chinese mode.
+ */
+export function localizeApiError(
+  rawMsg: string,
+  status: number,
+  code?: string,
+  lang: Lang = getCurrentLang(),
+): string {
+  const trimmed = rawMsg.trim();
+  if (lang === "zh") {
+    if (trimmed) return trimmed;
+    if (status === 401) return translate("api.unauthorized", undefined, "zh");
+    if (status === 403) return translate("api.forbidden", undefined, "zh");
+    if (status === 404) return translate("api.notFound", undefined, "zh");
+    if (status === 409) return translate("api.conflict", undefined, "zh");
+    if (status === 422) return translate("api.invalidRequest", undefined, "zh");
+    return translate("api.serverError", { status }, "zh");
+  }
+
+  // English mode: translate known error codes & backend Chinese message templates
+  if (code === "UNAUTHORIZED") {
+    if (trimmed === "管理员令牌无效") {
+      return translate("api.invalidToken", undefined, "en");
+    }
+    return translate("api.unauthorized", undefined, "en");
+  }
+  if (code === "FORBIDDEN") {
+    if (trimmed === "不允许的跨源请求") {
+      return translate("api.forbiddenOrigin", undefined, "en");
+    }
+    return translate("api.forbidden", undefined, "en");
+  }
+  if (code === "INVALID_KEY") {
+    return translate("api.invalidKey", undefined, "en");
+  }
+  if (code === "KEY_CONFLICT") {
+    const m = trimmed.match(/^动作 key '([^']+)' 已被「([^」]+)」使用$/);
+    if (m) {
+      return `Trigger key "${m[1]}" is already used by "${m[2]}"`;
+    }
+  }
+  if (code === "PHRASE_CONFLICT") {
+    const m = trimmed.match(/^口令「([^」]+)」已被「([^」]+)」使用$/);
+    if (m) {
+      return `Voice phrase "${m[1]}" is already used by "${m[2]}"`;
+    }
+  }
+  if (code === "INVALID_INVOCATION" || code === "INVALID_REQUEST") {
+    if (trimmed === "触发请求参数无效" || trimmed === "字段无效") {
+      return translate("api.invalidRequest", undefined, "en");
+    }
+    const lenMatch = trimmed.match(/^(.+?)\s*长度必须为\s*(\d+)-(\d+)\s*字符$/);
+    if (lenMatch) {
+      return `${lenMatch[1]} must be ${lenMatch[2]}–${lenMatch[3]} characters`;
+    }
+    const ctrlMatch = trimmed.match(/^(.+?)\s*不得包含控制字符$/);
+    if (ctrlMatch) {
+      return `${ctrlMatch[1]} cannot contain control characters`;
+    }
+    const strMatch = trimmed.match(/^(.+?)\s*必须是字符串$/);
+    if (strMatch) {
+      return `${strMatch[1]} must be a string`;
+    }
+    const arrMatch = trimmed.match(/^(.+?)\s*必须是字符串数组$/);
+    if (arrMatch) {
+      return `${arrMatch[1]} must be a list of strings`;
+    }
+    const countMatch = trimmed.match(/^(.+?)\s*(?:条数|数量)必须为\s*(\d+)-(\d+)$/);
+    if (countMatch) {
+      return `${countMatch[1]} must have ${countMatch[2]}–${countMatch[3]} items`;
+    }
+    const emptyNormMatch = trimmed.match(/^(.+?)\s*去掉标点空白后不能为空$/);
+    if (emptyNormMatch) {
+      return `${emptyNormMatch[1]} cannot be empty after removing punctuation and whitespace`;
+    }
+    const dupMatch = trimmed.match(/^(.+?)\s*包含重复项$/);
+    if (dupMatch) {
+      return `${dupMatch[1]} contains duplicate entries`;
+    }
+  }
+
+  if (trimmed) return trimmed;
+  if (status === 401) return translate("api.unauthorized", undefined, "en");
+  if (status === 403) return translate("api.forbidden", undefined, "en");
+  if (status === 404) return translate("api.notFound", undefined, "en");
+  if (status === 409) return translate("api.conflict", undefined, "en");
+  if (status === 422) return translate("api.invalidRequest", undefined, "en");
+  return translate("api.serverError", { status }, "en");
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      ...init,
+    });
+  } catch {
+    throw new ApiError(translate("api.networkError"), 0, "NETWORK_ERROR");
+  }
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/api/auth/")) {
       unauthorizedHandler?.();
@@ -46,7 +144,8 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       msg = await res.text().catch(() => "");
     }
-    throw new ApiError(msg || `${res.status} ${res.statusText}`, res.status, code);
+    const localized = localizeApiError(msg, res.status, code);
+    throw new ApiError(localized || `${res.status} ${res.statusText}`, res.status, code);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
