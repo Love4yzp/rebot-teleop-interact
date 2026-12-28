@@ -302,13 +302,21 @@ export function DeviceDrawer({
     }
   }
 
+  const keyframeMaxVelText = (
+    typeof settings.keyframe_max_vel_rad_s === "number" &&
+    Number.isFinite(settings.keyframe_max_vel_rad_s) &&
+    settings.keyframe_max_vel_rad_s > 0
+      ? settings.keyframe_max_vel_rad_s
+      : 0.45
+  ).toFixed(2);
+
   async function handleToggleKeyframeEditor() {
     if (busy || settings.keyframe_editor_locked) return;
     const nextEnabled = !settings.keyframe_editor_enabled;
     if (nextEnabled) {
       const ok = await confirm({
         title: t("drawer.keyframeEnableConfirmTitle"),
-        description: t("drawer.keyframeEnableConfirmDesc"),
+        description: t("drawer.keyframeEnableConfirmDesc", { vel: keyframeMaxVelText }),
         confirmLabel: t("drawer.keyframeEnableConfirmBtn"),
       });
       if (!ok) return;
@@ -540,7 +548,7 @@ export function DeviceDrawer({
             <p className="drawer-sec__note">
               {settings.keyframe_editor_locked
                 ? t("drawer.keyframeEditorLockedNote")
-                : t("drawer.keyframeEditorNote")}
+                : t("drawer.keyframeEditorNote", { vel: keyframeMaxVelText })}
             </p>
           </section>
 

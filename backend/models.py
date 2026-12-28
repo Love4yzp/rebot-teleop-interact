@@ -285,6 +285,7 @@ class SettingsState(BaseModel):
     auto_play_delay_s: float = 3.0
     keyframe_editor_enabled: bool = False
     keyframe_editor_locked: bool = False
+    keyframe_max_vel_rad_s: float = 0.45
 
 
 class HealthResponse(BaseModel):

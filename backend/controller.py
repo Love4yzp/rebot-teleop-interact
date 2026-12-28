@@ -2029,8 +2029,9 @@ class Controller:
             )
             if not allowed_after:
                 raise ControllerError("状态已变化，无法执行移姿，请重试")
-            if not started_from_standby:
+            if not started_from_standby or self.mode == "transition":
                 # Re-sample the live commanded pose under lock for seamless retargeting
+                # (also prevents a concurrent standby request from rewinding last_output_joint_states)
                 from_js = self._current_output_js()
             validated_target = validate_pose(
                 target_js,

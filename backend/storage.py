@@ -499,6 +499,7 @@ class ActionLibrary:
         self,
         default_delay_s: float = 3.0,
         keyframe_editor_locked: bool = False,
+        keyframe_max_vel_rad_s: float = 0.45,
     ) -> SettingsState:
         with self._lock:
             enabled, ids, delay, kf_enabled = self._read_raw_settings_locked(default_delay_s)
@@ -509,6 +510,7 @@ class ActionLibrary:
                 auto_play_delay_s=delay,
                 keyframe_editor_enabled=False if locked else kf_enabled,
                 keyframe_editor_locked=locked,
+                keyframe_max_vel_rad_s=float(keyframe_max_vel_rad_s),
             )
 
     def update_settings(
@@ -518,6 +520,7 @@ class ActionLibrary:
         auto_play_delay_s: float | None = None,
         keyframe_editor_enabled: bool | None = None,
         keyframe_editor_locked: bool = False,
+        keyframe_max_vel_rad_s: float = 0.45,
     ) -> SettingsState:
         with self._lock:
             cur_enabled, cur_ids, cur_delay, cur_kf_enabled = self._read_raw_settings_locked()
@@ -559,6 +562,7 @@ class ActionLibrary:
                 auto_play_delay_s=next_delay,
                 keyframe_editor_enabled=False if locked else persisted_kf,
                 keyframe_editor_locked=locked,
+                keyframe_max_vel_rad_s=float(keyframe_max_vel_rad_s),
             )
 
     # ------------------------------------------------------------------

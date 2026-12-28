@@ -92,6 +92,7 @@ export function StageMain({
     return (
       <KeyframeEditor
         snapshot={snapshot}
+        maxVelRadS={settings.keyframe_max_vel_rad_s}
         keyframes={editorKeyframes}
         onKeyframesChange={setEditorKeyframes}
         onBack={() => setKeyframeEditorOpen(false)}

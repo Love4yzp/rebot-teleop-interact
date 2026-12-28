@@ -79,6 +79,7 @@ export interface SettingsState {
   auto_play_delay_s: number;
   keyframe_editor_enabled: boolean;
   keyframe_editor_locked: boolean;
+  keyframe_max_vel_rad_s: number;
 }
 
 export interface KeyframeSpec {

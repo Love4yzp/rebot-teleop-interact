@@ -531,6 +531,7 @@ def build_app(cfg: Config | None = None) -> FastAPI:
         return library.get_settings(
             default_delay_s=cfg.auto_play_delay_s,
             keyframe_editor_locked=cfg.disable_keyframe_editor,
+            keyframe_max_vel_rad_s=cfg.keyframe_max_vel_rad_s,
         )
 
     @app.patch("/api/settings", response_model=SettingsState)
@@ -550,6 +551,7 @@ def build_app(cfg: Config | None = None) -> FastAPI:
             req.auto_play_delay_s,
             req.keyframe_editor_enabled,
             cfg.disable_keyframe_editor,
+            cfg.keyframe_max_vel_rad_s,
         )
 
     @app.post("/api/mock/hardware", response_model=StateSnapshot)

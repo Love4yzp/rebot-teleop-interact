@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from backend.app import build_app
 from backend.config import Config
-from backend.controller import ARM_JOINTS, ALL_JOINTS
+from backend.controller import ARM_JOINTS, ALL_JOINTS, Controller
 from backend.keyframes import (
     KeyframeValidationError,
     compile_keyframes_to_frames,
@@ -147,11 +148,35 @@ def test_feature_flag_default_off_persistence_and_backend_403_gate(tmp_path: Pat
         raw_disk = json.loads((cfg.recordings_dir / "settings.json").read_text(encoding="utf-8"))
         assert raw_disk["keyframe_editor_enabled"] is True
         assert "keyframe_editor_locked" not in raw_disk
+        assert "keyframe_max_vel_rad_s" not in raw_disk
 
     # Restart app with same recordings_dir -> persisted True still active
     app2 = build_app(_make_cfg(tmp_path))
     with TestClient(app2) as client2:
         assert client2.get("/api/settings").json()["keyframe_editor_enabled"] is True
+
+
+def test_settings_exposes_readonly_keyframe_max_vel_without_persisting(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path, keyframe_max_vel_rad_s=0.30)
+    app = build_app(cfg)
+    with TestClient(app) as client:
+        _wait_state(client, lambda s: s["mode"] == "standby")
+
+        s_get = client.get("/api/settings").json()
+        assert s_get["keyframe_max_vel_rad_s"] == pytest.approx(0.30)
+
+        # PATCH returns runtime keyframe_max_vel_rad_s and does not persist it to settings.json
+        s_patch = client.patch(
+            "/api/settings",
+            json={"keyframe_editor_enabled": True, "keyframe_max_vel_rad_s": 1.8},
+        )
+        assert s_patch.status_code == 200
+        assert s_patch.json()["keyframe_editor_enabled"] is True
+        assert s_patch.json()["keyframe_max_vel_rad_s"] == pytest.approx(0.30)
+
+        raw_disk = json.loads((cfg.recordings_dir / "settings.json").read_text(encoding="utf-8"))
+        assert "keyframe_max_vel_rad_s" not in raw_disk
+        assert "keyframe_editor_locked" not in raw_disk
 
 
 def test_server_env_hard_lock_blocks_toggle_and_endpoints(tmp_path: Path) -> None:
@@ -344,6 +369,68 @@ def test_move_to_pose_re_enables_torque_after_home_disable(tmp_path: Path) -> No
         assert r.json()["slave_torque_enabled"] is True
         settled = _wait_state(client, lambda s: s["mode"] == "standby", timeout_s=3.0)
         assert settled["joint_states"]["joint1"] == pytest.approx(0.12, abs=1e-2)
+
+
+def test_move_to_pose_concurrent_standby_race_does_not_rewind_pose(tmp_path: Path) -> None:
+    """Two concurrent move_to_pose calls starting from standby must not let the
+    second-to-commit request overwrite last_output_joint_states with a stale pose."""
+    cfg = _make_cfg(tmp_path, mock_slave=True, mock_master=False)
+    lib = ActionLibrary(cfg.recordings_dir)
+    ctrl = Controller(cfg, lib)
+    ctrl.probe_hardware_once()
+    assert ctrl.mode == "standby"
+
+    entered_read = threading.Event()
+    release_first = threading.Event()
+    orig_read = ctrl._read_measured_pose_for_start
+    call_count = 0
+
+    def _racy_read(fallback_js: dict[str, float]) -> dict[str, float]:
+        nonlocal call_count
+        call_count += 1
+        pose = orig_read(fallback_js)
+        if call_count == 1:
+            entered_read.set()
+            assert release_first.wait(timeout=3.0), "test timed out waiting to resume first request"
+        return pose
+
+    ctrl._read_measured_pose_for_start = _racy_read  # type: ignore[method-assign]
+
+    errors: list[BaseException] = []
+
+    def _run_first() -> None:
+        try:
+            ctrl.move_to_pose(_zero_pose(joint1=0.6))
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_run_first)
+    t1.start()
+    assert entered_read.wait(timeout=2.0)
+
+    # Second request starts while first is paused outside lock, enters to_pose,
+    # and control loop advances last_output_joint_states to joint1=0.25.
+    ctrl.move_to_pose(_zero_pose(joint1=0.5))
+    with ctrl.lock:
+        assert ctrl.mode == "transition"
+        assert ctrl.transition_kind == "to_pose"
+        ctrl.last_output_joint_states = _zero_pose(joint1=0.25)
+
+    # Let the first request finish committing; it must re-sample 0.25 rather than rewinding to 0.0
+    release_first.set()
+    t1.join(timeout=3.0)
+    assert not t1.is_alive()
+    assert errors == []
+
+    with ctrl.lock:
+        assert ctrl.mode == "transition"
+        assert ctrl.transition_kind == "to_pose"
+        assert ctrl.transition_from_js is not None
+        assert ctrl.transition_from_js["joint1"] == pytest.approx(0.25)
+        assert ctrl.last_output_joint_states is not None
+        assert ctrl.last_output_joint_states["joint1"] == pytest.approx(0.25)
+        assert ctrl.transition_to_js is not None
+        assert ctrl.transition_to_js["joint1"] == pytest.approx(0.6)
 
 
 # ---------------------------------------------------------------------------

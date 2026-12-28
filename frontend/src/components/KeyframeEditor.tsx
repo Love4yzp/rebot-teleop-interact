@@ -15,6 +15,7 @@ export interface EditorKeyframe {
 
 interface Props {
   snapshot: StateSnapshot;
+  maxVelRadS?: number;
   keyframes: EditorKeyframe[];
   onKeyframesChange: React.Dispatch<React.SetStateAction<EditorKeyframe[]>>;
   onBack: () => void;
@@ -99,6 +100,7 @@ function newFrameId(): string {
 
 export function KeyframeEditor({
   snapshot,
+  maxVelRadS,
   keyframes,
   onKeyframesChange,
   onBack,
@@ -106,6 +108,11 @@ export function KeyframeEditor({
 }: Props) {
   const { t } = useI18n();
   const toast = useToast();
+  const maxVel =
+    typeof maxVelRadS === "number" && Number.isFinite(maxVelRadS) && maxVelRadS > 0
+      ? maxVelRadS
+      : DEFAULT_MAX_VEL_RAD_S;
+  const maxVelText = maxVel.toFixed(2);
   const [unit, setUnit] = useState<"deg" | "rad">("deg");
   const [draftPose, setDraftPose] = useState<Record<string, number>>(() =>
     readPoseFromSnapshot(snapshot.joint_states),
@@ -135,8 +142,8 @@ export function KeyframeEditor({
   );
 
   const draftEstDuration = useMemo(
-    () => computeMinSafeDuration(currentPose, draftPose),
-    [currentPose, draftPose],
+    () => computeMinSafeDuration(currentPose, draftPose, maxVel),
+    [currentPose, draftPose, maxVel],
   );
 
   const segmentChecks = useMemo(() => {
@@ -149,7 +156,7 @@ export function KeyframeEditor({
         return { minSafe: 0, tooFast: false, invalidRange: invalidHold };
       }
       const prev = keyframes[idx - 1];
-      const minSafe = computeMinSafeDuration(prev.joint_states, kf.joint_states);
+      const minSafe = computeMinSafeDuration(prev.joint_states, kf.joint_states, maxVel);
       const invalidMove =
         !Number.isFinite(kf.move_duration_s) ||
         kf.move_duration_s < MIN_MOVE_S ||
@@ -161,7 +168,7 @@ export function KeyframeEditor({
       const tooFast = !invalidMove && kf.move_duration_s + 1e-6 < minSafe;
       return { minSafe, tooFast, invalidRange: invalidMove || invalidHold };
     });
-  }, [keyframes]);
+  }, [keyframes, maxVel]);
 
   const totalEstDur = useMemo(() => {
     return keyframes.reduce((sum, kf, idx) => {
@@ -253,7 +260,7 @@ export function KeyframeEditor({
       const moveDur =
         prev.length === 0
           ? 0
-          : Math.max(1.5, computeMinSafeDuration(prev[prev.length - 1].joint_states, pose));
+          : Math.max(1.5, computeMinSafeDuration(prev[prev.length - 1].joint_states, pose, maxVel));
       toast.push(
         "ok",
         isHome
@@ -289,7 +296,7 @@ export function KeyframeEditor({
       return copy.map((kf, i) => {
         if (i === 0) return { ...kf, move_duration_s: 0 };
         if (kf.move_duration_s < MIN_MOVE_S) {
-          const safe = Math.max(1.5, computeMinSafeDuration(copy[i - 1].joint_states, kf.joint_states));
+          const safe = Math.max(1.5, computeMinSafeDuration(copy[i - 1].joint_states, kf.joint_states, maxVel));
           return { ...kf, move_duration_s: Number(safe.toFixed(2)) };
         }
         return kf;
@@ -349,7 +356,7 @@ export function KeyframeEditor({
             <h2 className="kf-editor__title">{t("kf.title")}</h2>
             <span className="beta-badge">{t("workspace.betaBadge")}</span>
           </div>
-          <p className="kf-editor__subtitle">{t("kf.subtitle")}</p>
+          <p className="kf-editor__subtitle">{t("kf.subtitle", { vel: maxVelText })}</p>
         </div>
         <div className="kf-editor__topbar-actions">
           <div className="unit-seg" role="group" aria-label={t("joint.unitAria")}>
@@ -401,7 +408,9 @@ export function KeyframeEditor({
         <section className="kf-card">
           <div className="kf-card__head">
             <h3>{t("kf.jogSectionTitle")}</h3>
-            <span className="kf-card__meta">{t("kf.estDuration", { sec: draftEstDuration.toFixed(2) })}</span>
+            <span className="kf-card__meta">
+              {t("kf.estDuration", { sec: draftEstDuration.toFixed(2), vel: maxVelText })}
+            </span>
           </div>
           <p className="kf-card__hint">{t("kf.jogHint")}</p>
 

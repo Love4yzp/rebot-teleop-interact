@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS: SettingsState = {
   auto_play_delay_s: 3.0,
   keyframe_editor_enabled: false,
   keyframe_editor_locked: false,
+  keyframe_max_vel_rad_s: 0.45,
 };
 
 export default function App() {
