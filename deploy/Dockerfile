@@ -29,6 +29,10 @@ COPY backend/ ./backend/
 COPY scripts/ ./scripts/
 RUN uv sync --frozen --no-dev || uv sync --no-dev
 
+# Put the project venv first on PATH so `docker exec ... python -m backend.auth_cli ...`
+# resolves /app/.venv/bin/python directly with all installed dependencies.
+ENV PATH="/app/.venv/bin:${PATH}"
+
 # Copy built frontend
 COPY --from=frontend-build /app/frontend/dist ./frontend/dist
 
