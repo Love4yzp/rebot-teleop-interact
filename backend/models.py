@@ -115,7 +115,7 @@ class Invocation(BaseModel):
         return _clean_invocation_text(value, field_name="start", max_len=60)
 
 PlayMode = Literal["loop", "once"]
-TransitionKind = Literal["to_action", "to_follow", "to_record", "to_home"]
+TransitionKind = Literal["to_action", "to_follow", "to_record", "to_home", "to_pose"]
 RecoverPhase = Literal["homing", "handshake"]
 RunStatus = Literal["running", "completed", "stopped", "failed"]
 RunPhase = Literal["homing_start", "approach", "playing", "homing_end"]
@@ -236,6 +236,30 @@ class SettingsPatch(BaseModel):
     auto_play_enabled: Optional[bool] = None
     auto_play_action_ids: Optional[list[str]] = None
     auto_play_delay_s: Optional[float] = None
+    keyframe_editor_enabled: Optional[bool] = None
+
+
+class MovePoseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    joint_states: dict[str, object]
+    max_vel_rad_s: Optional[float] = Field(default=None, gt=0.0, allow_inf_nan=False)
+
+
+class KeyframeSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    joint_states: dict[str, object]
+    move_duration_s: float = Field(default=1.5, ge=0.0, le=30.0, allow_inf_nan=False)
+    hold_duration_s: float = Field(default=0.2, ge=0.0, le=10.0, allow_inf_nan=False)
+
+
+class CreateFromKeyframesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Optional[str] = None
+    default_play_mode: PlayMode = "once"
+    keyframes: list[KeyframeSpec] = Field(..., min_length=2, max_length=64)
 
 
 class MockHardwarePatch(BaseModel):
@@ -259,6 +283,9 @@ class SettingsState(BaseModel):
     auto_play_enabled: bool = False
     auto_play_action_ids: list[str] = Field(default_factory=list)
     auto_play_delay_s: float = 3.0
+    keyframe_editor_enabled: bool = False
+    keyframe_editor_locked: bool = False
+    keyframe_max_vel_rad_s: float = 0.45
 
 
 class HealthResponse(BaseModel):

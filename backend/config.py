@@ -81,6 +81,8 @@ class Config:
     gripper_force: int = 350
     external_modes_file: Path | None = None
     disable_auto_play: bool = False    # hard override blocking both env and settings.json
+    keyframe_max_vel_rad_s: float = 0.45   # safe speed cap for web keyframe jog & compilation
+    disable_keyframe_editor: bool = False  # hard server lock disabling keyframe editor APIs & toggle
 
     # --- showroom auth & trigger ---
     trigger_token: str | None = None
@@ -100,6 +102,8 @@ class Config:
         admin_token = (os.environ.get("REBOT_ADMIN_TOKEN") or "").strip() or None
         origins_raw = os.environ.get("REBOT_ALLOWED_ORIGINS") or ""
         allowed_origins = tuple(o.strip() for o in origins_raw.split(",") if o.strip())
+        raw_kf_vel = _env_float("REBOT_KEYFRAME_MAX_VEL", 0.45)
+        keyframe_max_vel = max(0.05, min(2.0, raw_kf_vel)) if raw_kf_vel == raw_kf_vel else 0.45
         return cls(
             master_port=os.environ.get("MASTER_PORT") or None,
             slave_port=os.environ.get("SLAVE_PORT") or None,
@@ -134,6 +138,8 @@ class Config:
             gripper_force=max(50, min(5000, _env_int("REBOT_GRIPPER_FORCE", 350))),
             external_modes_file=external_modes_file,
             disable_auto_play=_env_bool("REBOT_DISABLE_AUTO_PLAY", False),
+            keyframe_max_vel_rad_s=keyframe_max_vel,
+            disable_keyframe_editor=_env_bool("REBOT_DISABLE_KEYFRAME_EDITOR", False),
             trigger_token=trigger_token,
             admin_token=admin_token,
             require_auth=_env_bool("REBOT_REQUIRE_AUTH", False),

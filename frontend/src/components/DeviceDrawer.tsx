@@ -302,6 +302,45 @@ export function DeviceDrawer({
     }
   }
 
+  const keyframeMaxVelText = (
+    typeof settings.keyframe_max_vel_rad_s === "number" &&
+    Number.isFinite(settings.keyframe_max_vel_rad_s) &&
+    settings.keyframe_max_vel_rad_s > 0
+      ? settings.keyframe_max_vel_rad_s
+      : 0.45
+  ).toFixed(2);
+
+  async function handleToggleKeyframeEditor() {
+    if (busy || settings.keyframe_editor_locked) return;
+    const nextEnabled = !settings.keyframe_editor_enabled;
+    if (nextEnabled) {
+      const ok = await confirm({
+        title: t("drawer.keyframeEnableConfirmTitle"),
+        description: t("drawer.keyframeEnableConfirmDesc", { vel: keyframeMaxVelText }),
+        confirmLabel: t("drawer.keyframeEnableConfirmBtn"),
+      });
+      if (!ok) return;
+    }
+    setBusy(true);
+    try {
+      const next = await api.updateSettings({ keyframe_editor_enabled: nextEnabled });
+      onSettingsChange(next);
+      toast.push(
+        "ok",
+        next.keyframe_editor_enabled
+          ? t("drawer.keyframeEnabledToast")
+          : t("drawer.keyframeDisabledToast"),
+      );
+    } catch (e) {
+      toast.push(
+        "err",
+        t("drawer.settingsFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="drawer-backdrop" onClick={onClose} role="presentation">
       <aside
@@ -477,6 +516,40 @@ export function DeviceDrawer({
             >
               {safety ? t("drawer.disableSafetyBtn") : t("drawer.enableSafetyBtn")}
             </button>
+          </section>
+
+          <section className="drawer-sec">
+            <div className="drawer-sec__head">
+              <h4>{t("drawer.experimentalTitle")}</h4>
+              <span className="drawer-sec__sub">
+                {settings.keyframe_editor_locked
+                  ? t("drawer.keyframeEditorLockedBadge")
+                  : t("drawer.experimentalSub")}
+              </span>
+            </div>
+            <div className="drawer-sec__head">
+              <span className="drawer-sec__label">{t("drawer.keyframeEditorLabel")}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.keyframe_editor_enabled}
+                aria-label={t("drawer.keyframeEditorLabel")}
+                className={`toggle-pill${settings.keyframe_editor_enabled ? " is-on" : ""}`}
+                disabled={busy || settings.keyframe_editor_locked}
+                onClick={() => void handleToggleKeyframeEditor()}
+              >
+                {settings.keyframe_editor_locked
+                  ? t("drawer.keyframeEditorLockedBadge")
+                  : settings.keyframe_editor_enabled
+                    ? t("drawer.enabled")
+                    : t("drawer.disabled")}
+              </button>
+            </div>
+            <p className="drawer-sec__note">
+              {settings.keyframe_editor_locked
+                ? t("drawer.keyframeEditorLockedNote")
+                : t("drawer.keyframeEditorNote", { vel: keyframeMaxVelText })}
+            </p>
           </section>
 
           {snapshot?.mock_mode && (
