@@ -195,11 +195,39 @@ def test_a71_invocation_patch_validation_and_null_semantics(tmp_path: Path):
         stored = lib.get(a1.id)
         assert stored.invocation == r.json()["invocation"]
 
+        # Empty, whitespace-only, zero-width-only, or omitted start is allowed (silent trigger)
+        for silent_inv in (
+            {"phrases": ["静默一"], "objects": [], "start": ""},
+            {"phrases": ["静默二"], "objects": [], "start": "   "},
+            {"phrases": ["静默三"], "objects": [], "start": "\u200b\ufeff "},
+            {"phrases": ["静默四"], "objects": []},
+        ):
+            r_silent = client.patch(
+                f"/api/actions/{a1.id}",
+                json={"invocation": silent_inv},
+            )
+            assert r_silent.status_code == 200, f"{silent_inv!r} -> {r_silent.text}"
+            assert r_silent.json()["invocation"] == {
+                "phrases": silent_inv["phrases"],
+                "objects": [],
+                "start": "",
+            }
+            assert lib.get(a1.id).invocation["start"] == ""
+
+        # Restore a1 invocation before subsequent checks
+        r_restore = client.patch(
+            f"/api/actions/{a1.id}",
+            json={"invocation": {"phrases": ["跳个舞", "跳舞"], "objects": ["机器人"], "start": "好，看我跳。"}},
+        )
+        assert r_restore.status_code == 200
+
         invalid_payloads = [
             {"bogus": 1},
             {"invocation": "not-an-object"},
             {"invocation": {"phrases": ["a"], "objects": [], "start": "x", "extra": 1}},
             {"invocation": {"phrases": [], "objects": [], "start": "x"}},
+            {"invocation": {"objects": [], "start": "只有开场白"}},  # missing phrases
+            {"invocation": {"phrases": [], "objects": [], "start": "只有开场白"}},
             {"invocation": {"phrases": ["p" + str(i) for i in range(11)], "start": "x"}},
             {"invocation": {"phrases": [""], "start": "x"}},
             {"invocation": {"phrases": ["   "], "start": "x"}},
@@ -214,12 +242,10 @@ def test_a71_invocation_patch_validation_and_null_semantics(tmp_path: Path):
             {"invocation": {"phrases": ["ok"], "objects": [f"o{i}" for i in range(21)], "start": "x"}},
             {"invocation": {"phrases": ["ok"], "objects": ["o" * 33], "start": "x"}},
             {"invocation": {"phrases": ["ok"], "objects": "nope", "start": "x"}},
-            {"invocation": {"phrases": ["ok"], "objects": [], "start": ""}},
-            {"invocation": {"phrases": ["ok"], "objects": [], "start": "   "}},
             {"invocation": {"phrases": ["ok"], "objects": [], "start": "s" * 61}},
             {"invocation": {"phrases": ["ok"], "objects": [], "start": 5}},
+            {"invocation": {"phrases": ["ok"], "objects": [], "start": None}},
             {"invocation": {"phrases": ["ok"], "objects": [], "start": "a\nb"}},
-            {"invocation": {"phrases": ["ok"], "objects": []}},  # missing start
             {"take_over": "not-a-bool"},
         ]
         for payload in invalid_payloads:
@@ -880,7 +906,17 @@ def test_a80_validation_errors_include_field_reasons(tmp_path: Path):
             (
                 {"invocation": {"phrases": ["ok"], "objects": [], "start": "s" * 61}},
                 "INVALID_INVOCATION",
-                ["start", "1-60"],
+                ["开场白（start）", "60"],
+            ),
+            (
+                {"invocation": {"objects": [], "start": "只有开场白"}},
+                "INVALID_INVOCATION",
+                ["口令（phrases）", "至少填 1 条"],
+            ),
+            (
+                {"invocation": {"phrases": [], "objects": [], "start": "只有开场白"}},
+                "INVALID_INVOCATION",
+                ["口令（phrases）", "至少填 1 条"],
             ),
             (
                 {
@@ -891,7 +927,7 @@ def test_a80_validation_errors_include_field_reasons(tmp_path: Path):
                     }
                 },
                 "INVALID_INVOCATION",
-                ["phrases", "1-10"],
+                ["口令（phrases）", "1-10"],
             ),
             (
                 {
@@ -902,17 +938,17 @@ def test_a80_validation_errors_include_field_reasons(tmp_path: Path):
                     }
                 },
                 "INVALID_INVOCATION",
-                ["objects", "0-20"],
+                ["对象词（objects）", "0-20"],
             ),
             (
                 {"invocation": {"phrases": ["！！"], "objects": [], "start": "x"}},
                 "INVALID_INVOCATION",
-                ["phrases[0]"],
+                ["口令（phrases[0]）"],
             ),
             (
                 {"invocation": {"phrases": ["ok"], "objects": [], "start": 123}},
                 "INVALID_INVOCATION",
-                ["start"],
+                ["开场白（start）"],
             ),
             ({"bogus": 1}, "INVALID_REQUEST", ["bogus"]),
         ]
@@ -922,6 +958,7 @@ def test_a80_validation_errors_include_field_reasons(tmp_path: Path):
             body = r.json()
             assert set(body.keys()) == {"code", "message"}
             assert body["code"] == expected_code
+            assert not body["message"].startswith("invocation."), body["message"]
             for fragment in fragments:
                 assert fragment in body["message"], body["message"]
             assert ADMIN_TOKEN not in body["message"]
@@ -935,7 +972,7 @@ def test_a80_validation_errors_include_field_reasons(tmp_path: Path):
         )
     )
     assert getattr(exc, "code", None) == "INVALID_INVOCATION"
-    assert "start" in str(exc) and "1-60" in str(exc)
+    assert "开场白（start）" in str(exc) and "60" in str(exc)
 
 
 # ---------------------------------------------------------------------------

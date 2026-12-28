@@ -232,6 +232,10 @@ export function RecordingRow({
       closeSetup();
       return;
     }
+    if (patch.invocation && patch.invocation.phrases.length === 0) {
+      setFormError(t("row.fieldPhrasesRequired"));
+      return;
+    }
     const nextKey = patch.key !== undefined ? patch.key : syncedAction.key;
     setSavingSetup(true);
     setFormError(null);

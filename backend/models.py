@@ -31,20 +31,37 @@ def _safe_error_text(text: object, max_len: int = 200) -> str:
     return safe[:max_len] or "字段无效"
 
 
+_INVOCATION_FIELD_LABELS = {
+    "phrases": "口令",
+    "objects": "对象词",
+    "start": "开场白",
+}
+
+
 def format_validation_error(errors: list[dict]) -> str:
     """Turn a Pydantic error list into one short, field-specific reason."""
     if not errors:
         return "字段无效"
     first = errors[0]
     loc = [str(part) for part in first.get("loc", ()) if part != "body"]
+    last = loc[-1] if loc else ""
+    if first.get("type") == "missing" and last == "phrases" and (
+        "invocation" in loc or loc == ["phrases"]
+    ):
+        return "口令（phrases）至少填 1 条（条数必须为 1-10）"
     msg = str(first.get("msg", "字段无效"))
     if msg.startswith("Value error, "):
         msg = msg[len("Value error, "):]
     msg = _safe_error_text(msg)
-    field = ".".join(_safe_error_text(part) for part in loc)
-    last = loc[-1] if loc else ""
-    if last and msg.startswith(last):
+    if last and (
+        msg.startswith(last)
+        or (
+            last in _INVOCATION_FIELD_LABELS
+            and msg.startswith(f"{_INVOCATION_FIELD_LABELS[last]}（{last}")
+        )
+    ):
         return msg
+    field = ".".join(_safe_error_text(part) for part in loc)
     if field:
         return f"{field}: {msg}"
     return msg
@@ -59,34 +76,68 @@ def _has_disallowed_unicode(text: str) -> bool:
     return False
 
 
-def _clean_invocation_text(value, *, field_name: str, max_len: int) -> str:
+def _format_field_label(field_name: str, display_name: str | None = None) -> str:
+    if display_name:
+        return f"{display_name}（{field_name}）"
+    return field_name
+
+
+def _clean_invocation_text(
+    value,
+    *,
+    field_name: str,
+    max_len: int,
+    allow_empty: bool = False,
+    display_name: str | None = None,
+) -> str:
+    label = _format_field_label(field_name, display_name)
     if not isinstance(value, str):
-        raise ValueError(f"{field_name} 必须是字符串")
+        raise ValueError(f"{label} 必须是字符串")
     processed = value.translate(_ZERO_WIDTH_TABLE)
     if _has_disallowed_unicode(processed):
-        raise ValueError(f"{field_name} 不得包含控制字符")
+        raise ValueError(f"{label} 不得包含控制字符")
     cleaned = processed.strip()
-    if not (1 <= len(cleaned) <= max_len):
-        raise ValueError(f"{field_name} 长度必须为 1-{max_len} 字符")
+    if allow_empty:
+        if len(cleaned) > max_len:
+            raise ValueError(f"{label} 长度不能超过 {max_len} 字符")
+    elif not (1 <= len(cleaned) <= max_len):
+        raise ValueError(f"{label} 长度必须为 1-{max_len} 字符")
     return cleaned
 
 
-def _clean_invocation_list(value, *, field_name: str, min_items: int, max_items: int) -> list[str]:
+def _clean_invocation_list(
+    value,
+    *,
+    field_name: str,
+    min_items: int,
+    max_items: int,
+    display_name: str | None = None,
+) -> list[str]:
+    label = _format_field_label(field_name, display_name)
     if not isinstance(value, list):
-        raise ValueError(f"{field_name} 必须是字符串数组")
+        raise ValueError(f"{label} 必须是字符串数组")
     cleaned: list[str] = []
     seen: set[str] = set()
     for i, item in enumerate(value):
-        text = _clean_invocation_text(item, field_name=f"{field_name}[{i}]", max_len=32)
+        item_name = f"{field_name}[{i}]"
+        item_label = _format_field_label(item_name, display_name)
+        text = _clean_invocation_text(
+            item,
+            field_name=item_name,
+            max_len=32,
+            display_name=display_name,
+        )
         norm = normalize_phrase_text(text)
         if not norm:
-            raise ValueError(f"{field_name}[{i}] 去掉标点空白后不能为空")
+            raise ValueError(f"{item_label} 去掉标点空白后不能为空")
         if norm in seen:
             continue
         seen.add(norm)
         cleaned.append(text)
-    if not (min_items <= len(cleaned) <= max_items):
-        raise ValueError(f"{field_name} 条数必须为 {min_items}-{max_items}")
+    if len(cleaned) < min_items:
+        raise ValueError(f"{label} 至少填 {min_items} 条（条数必须为 {min_items}-{max_items}）")
+    if len(cleaned) > max_items:
+        raise ValueError(f"{label} 条数必须为 {min_items}-{max_items}")
     return cleaned
 
 
@@ -97,22 +148,40 @@ class Invocation(BaseModel):
 
     phrases: list[str]
     objects: list[str] = Field(default_factory=list)
-    start: str
+    start: str = ""
 
     @field_validator("phrases", mode="before")
     @classmethod
     def _validate_phrases(cls, value):
-        return _clean_invocation_list(value, field_name="phrases", min_items=1, max_items=10)
+        return _clean_invocation_list(
+            value,
+            field_name="phrases",
+            min_items=1,
+            max_items=10,
+            display_name="口令",
+        )
 
     @field_validator("objects", mode="before")
     @classmethod
     def _validate_objects(cls, value):
-        return _clean_invocation_list(value, field_name="objects", min_items=0, max_items=20)
+        return _clean_invocation_list(
+            value,
+            field_name="objects",
+            min_items=0,
+            max_items=20,
+            display_name="对象词",
+        )
 
     @field_validator("start", mode="before")
     @classmethod
     def _validate_start(cls, value):
-        return _clean_invocation_text(value, field_name="start", max_len=60)
+        return _clean_invocation_text(
+            value,
+            field_name="start",
+            max_len=60,
+            allow_empty=True,
+            display_name="开场白",
+        )
 
 PlayMode = Literal["loop", "once"]
 TransitionKind = Literal["to_action", "to_follow", "to_record", "to_home", "to_pose"]
