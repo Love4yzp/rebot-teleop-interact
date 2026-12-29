@@ -18,6 +18,7 @@ interface Props {
   onClose: () => void;
   onChange: () => void;
   onToggleAutoPlay: (id: string) => void;
+  onInspectAction?: (action: ActionMeta, focusKey?: boolean) => void;
 }
 
 export function ActionPicker({
@@ -30,6 +31,7 @@ export function ActionPicker({
   onClose,
   onChange,
   onToggleAutoPlay,
+  onInspectAction,
 }: Props) {
   const { t } = useI18n();
   const toast = useToast();
@@ -208,6 +210,7 @@ export function ActionPicker({
                   onToggleSelect={onToggleSelect}
                   isAutoPlay={settings.auto_play_action_ids.includes(a.id)}
                   onToggleAutoPlay={onToggleAutoPlay}
+                  onInspect={onInspectAction}
                   onChange={onChange}
                   onPlayed={onClose}
                 />

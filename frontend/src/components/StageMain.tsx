@@ -22,6 +22,7 @@ import {
 } from "./Icons";
 import { computeMaxMasterDelta } from "./JointPanel";
 import { KeyframeEditor, type EditorKeyframe } from "./KeyframeEditor";
+import { ActionTriggerPanel } from "./ActionTriggerPanel";
 import { fmtDur, RecordingRow } from "./RecordingRow";
 import { useToast } from "./Toaster";
 
@@ -32,10 +33,13 @@ interface Props {
   settings: SettingsState;
   externalModes: ExternalModeStatus[];
   selectedIds: string[];
+  inspectedActionId: string | null;
+  inspectFocusSignal: number;
   playDisabled: boolean;
   recentSavedAction: ActionMeta | null;
   onDismissSaved: () => void;
   onRecordedAction: (action: ActionMeta) => void;
+  onInspectAction: (action: ActionMeta, focusKey?: boolean) => void;
   onToggleSelect: (id: string) => void;
   onClearSelection: () => void;
   onChange: () => void;
@@ -53,10 +57,13 @@ export function StageMain({
   settings,
   externalModes,
   selectedIds,
+  inspectedActionId,
+  inspectFocusSignal,
   playDisabled,
   recentSavedAction,
   onDismissSaved,
   onRecordedAction,
+  onInspectAction,
   onToggleSelect,
   onClearSelection,
   onChange,
@@ -113,9 +120,12 @@ export function StageMain({
         settings={settings}
         externalModes={externalModes}
         selectedIds={selectedIds}
+        inspectedActionId={inspectedActionId}
+        inspectFocusSignal={inspectFocusSignal}
         playDisabled={playDisabled}
         recentSavedAction={recentSavedAction}
         onDismissSaved={onDismissSaved}
+        onInspectAction={onInspectAction}
         onToggleSelect={onToggleSelect}
         onClearSelection={onClearSelection}
         onChange={onChange}
@@ -715,9 +725,12 @@ function WorkspaceStage({
   settings,
   externalModes,
   selectedIds,
+  inspectedActionId,
+  inspectFocusSignal,
   playDisabled,
   recentSavedAction,
   onDismissSaved,
+  onInspectAction,
   onToggleSelect,
   onClearSelection,
   onChange,
@@ -730,9 +743,12 @@ function WorkspaceStage({
   settings: SettingsState;
   externalModes: ExternalModeStatus[];
   selectedIds: string[];
+  inspectedActionId: string | null;
+  inspectFocusSignal: number;
   playDisabled: boolean;
   recentSavedAction: ActionMeta | null;
   onDismissSaved: () => void;
+  onInspectAction: (action: ActionMeta, focusKey?: boolean) => void;
   onToggleSelect: (id: string) => void;
   onClearSelection: () => void;
   onChange: () => void;
@@ -760,14 +776,32 @@ function WorkspaceStage({
     [canTeleop, isFollow, snapshot.joint_states, snapshot.master_joint_states],
   );
 
+  const sortedActions = useMemo(
+    () =>
+      actions
+        .slice()
+        .sort((a, b) => (b.created_at || "").localeCompare(a.created_at || "")),
+    [actions],
+  );
+
   const visibleActions = useMemo(() => {
     const q = filterText.trim().toLowerCase();
-    const sorted = actions
-      .slice()
-      .sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
-    if (!q) return sorted.slice(0, RECENT_LIMIT);
-    return sorted.filter((a) => a.name.toLowerCase().includes(q));
-  }, [actions, filterText]);
+    if (!q) return sortedActions.slice(0, RECENT_LIMIT);
+    return sortedActions.filter(
+      (a) =>
+        a.name.toLowerCase().includes(q) ||
+        (a.key ?? "").toLowerCase().includes(q) ||
+        (a.invocation?.phrases ?? []).some((p) => p.toLowerCase().includes(q)),
+    );
+  }, [sortedActions, filterText]);
+
+  const inspectedAction = useMemo(() => {
+    if (inspectedActionId) {
+      const exact = actions.find((a) => a.id === inspectedActionId);
+      if (exact) return exact;
+    }
+    return sortedActions[0] ?? null;
+  }, [actions, sortedActions, inspectedActionId]);
 
   const selectedActions = useMemo(
     () =>
@@ -846,390 +880,409 @@ function WorkspaceStage({
   const localizedHint = localizeHardwareHint(snapshot.hardware_status_hint, lang);
 
   return (
-    <div className="stage-panel stage-panel--follow">
-      <section className="control-card">
-        <div className="card-head">
-          <span className="card-head__title">{t("workspace.modeCardTitle")}</span>
-          <span
-            className="card-head__badge"
-            style={{
-              color: isFollow
-                ? "var(--accent-idle)"
-                : isOffline
-                  ? "var(--accent-return)"
-                  : "var(--accent-standby)",
-            }}
-          >
-            {isFollow
-              ? t("workspace.badgeFollow")
-              : isOffline
-                ? t("workspace.badgeOffline")
-                : canTeleop
-                  ? t("workspace.badgeDual")
-                  : t("workspace.badgeSlaveOnly")}
-          </span>
-        </div>
+    <div className="stage-panel stage-panel--workspace">
+      <div className="workspace-left">
+        <section className="control-strip">
+          <div className="control-strip__head">
+            <div className="control-strip__title-group">
+              <span className="control-strip__title">{t("workspace.modeCardTitle")}</span>
+              <span
+                className="control-strip__badge"
+                style={{
+                  color: isFollow
+                    ? "var(--accent-idle)"
+                    : isOffline
+                      ? "var(--accent-return)"
+                      : "var(--accent-standby)",
+                }}
+              >
+                {isFollow
+                  ? t("workspace.badgeFollow")
+                  : isOffline
+                    ? t("workspace.badgeOffline")
+                    : canTeleop
+                      ? t("workspace.badgeDual")
+                      : t("workspace.badgeSlaveOnly")}
+              </span>
+            </div>
 
-        {masterDelta && (
-          <div className="delta-card">
-            <span className="delta-card__label">{t("workspace.masterDeltaLabel")}</span>
-            <span className="delta-card__val">
-              {t("workspace.masterDeltaVal", {
-                label: masterDelta.label,
-                deg: masterDelta.deltaDeg.toFixed(1),
-                sec: masterDelta.estAlignS.toFixed(1),
-              })}
-            </span>
+            {masterDelta && (
+              <span className="control-strip__delta mono">
+                {t("workspace.masterDeltaLabel")}{" "}
+                {t("workspace.masterDeltaVal", {
+                  label: masterDelta.label,
+                  deg: masterDelta.deltaDeg.toFixed(1),
+                  sec: masterDelta.estAlignS.toFixed(1),
+                })}
+              </span>
+            )}
           </div>
-        )}
 
-        <div className="control-stack">
-          <button
-            type="button"
-            className={`cta-btn ${isFollow ? "cta-btn--active" : "cta-btn--teleop"}`}
-            disabled={busy || (!isFollow && !canTeleop)}
-            onClick={() => void handleToggleTeleop()}
-            title={
-              isFollow
-                ? t("workspace.exitTeleopTitle")
-                : canTeleop
-                  ? t("workspace.startTeleopTitle")
-                  : t("workspace.needBothArmsTitle")
-            }
-          >
-            <span>{isFollow ? t("workspace.exitTeleop") : t("workspace.startTeleop")}</span>
-            {canTeleop && <kbd className="kbd">T</kbd>}
-          </button>
-
-          <button
-            type="button"
-            className="cta-btn cta-btn--rec"
-            disabled={!canTeleop || busy}
-            onClick={() => void handleStartRecord()}
-            title={canTeleop ? t("workspace.startRecordTitle") : t("workspace.recordNeedMasterTitle")}
-          >
-            <span className="cta-btn__inner">
-              <RecordIcon size={13} />
-              <span>{canTeleop ? t("workspace.startRecord") : t("workspace.recordNeedMaster")}</span>
-            </span>
-            {canTeleop && <kbd className="kbd">R</kbd>}
-          </button>
-
-          {settings.keyframe_editor_enabled && !settings.keyframe_editor_locked && (
+          <div className="control-strip__grid">
             <button
               type="button"
-              className="cta-btn cta-btn--beta"
-              disabled={busy || !snapshot.slave_connected || snapshot.mode !== "standby"}
-              onClick={onOpenKeyframeEditor}
+              className={`cta-btn cta-btn--tile ${isFollow ? "cta-btn--active" : "cta-btn--teleop"}`}
+              disabled={busy || (!isFollow && !canTeleop)}
+              onClick={() => void handleToggleTeleop()}
               title={
-                snapshot.slave_connected && snapshot.mode === "standby"
-                  ? t("workspace.openKeyframeEditorTitle")
-                  : t("workspace.openKeyframeEditorDisabledTitle")
+                isFollow
+                  ? t("workspace.exitTeleopTitle")
+                  : canTeleop
+                    ? t("workspace.startTeleopTitle")
+                    : t("workspace.needBothArmsTitle")
               }
             >
               <span className="cta-btn__inner">
-                <SlidersIcon size={13} />
-                <span>{t("workspace.openKeyframeEditor")}</span>
+                <span>{isFollow ? t("workspace.exitTeleop") : t("workspace.startTeleop")}</span>
+                {canTeleop && <kbd className="kbd">T</kbd>}
               </span>
-              <span className="beta-badge">{t("workspace.betaBadge")}</span>
             </button>
-          )}
-        </div>
 
-        {externalModes.length > 0 && (
-          <div className="ext-modes">
-            <div className="ext-modes__head">
-              <div className="ext-modes__title">{t("workspace.extSectionTitle")}</div>
-              <p className="ext-modes__sub">{t("workspace.extSectionDesc")}</p>
-            </div>
-            <div className="ext-modes__list">
-              {externalModes.map((m) => (
-                <div key={m.id} className="ext-mode-card">
-                  <div className="ext-mode-card__meta">
-                    <div className="ext-mode-card__name">{m.name}</div>
-                    {m.description ? (
-                      <div className="ext-mode-card__desc" title={m.description}>
-                        {m.description}
-                      </div>
-                    ) : null}
-                  </div>
-                  <div className="ext-mode-card__actions">
-                    {m.ui_url && (
-                      <a
-                        className="icon-btn-sm"
-                        href={m.ui_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        title={t("workspace.extOpenNewTab")}
-                      >
-                        <ExternalLinkIcon size={13} />
-                      </a>
-                    )}
-                    {m.active ? (
-                      <button
-                        type="button"
-                        className="btn btn--ghost btn--sm"
-                        disabled={busy}
-                        onClick={async () => {
-                          setBusy(true);
-                          try {
-                            await api.stopExternalMode(m.id, true);
-                            toast.push("ok", t("workspace.extStoppedToast", { name: m.name }));
-                          } catch (e) {
-                            toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
-                          } finally {
-                            onChange();
-                            setBusy(false);
-                          }
-                        }}
-                      >
-                        {t("workspace.extStop")}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn--ext btn--sm"
-                        disabled={busy}
-                        onClick={async () => {
-                          const ok = await confirm({
-                            title: t("workspace.extSwitchConfirmTitle", { name: m.name }),
-                            description: m.requires_release
-                              ? t("workspace.extSwitchReleaseDesc")
-                              : t("workspace.extSwitchDirectDesc", { name: m.name }),
-                            confirmLabel: t("workspace.extSwitchConfirmBtn"),
-                          });
-                          if (!ok) return;
-                          setBusy(true);
-                          try {
-                            await api.startExternalMode(m.id);
-                            toast.push("ok", t("workspace.extSwitchedToast", { name: m.name }));
-                          } catch (e) {
-                            toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
-                          } finally {
-                            onChange();
-                            setBusy(false);
-                          }
-                        }}
-                      >
-                        {t("workspace.extSwitch")}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+            <button
+              type="button"
+              className="cta-btn cta-btn--tile cta-btn--rec"
+              disabled={!canTeleop || busy}
+              onClick={() => void handleStartRecord()}
+              title={
+                canTeleop ? t("workspace.startRecordTitle") : t("workspace.recordNeedMasterTitle")
+              }
+            >
+              <span className="cta-btn__inner">
+                <RecordIcon size={12} />
+                <span>
+                  {canTeleop ? t("workspace.startRecord") : t("workspace.recordNeedMaster")}
+                </span>
+                {canTeleop && <kbd className="kbd">R</kbd>}
+              </span>
+            </button>
 
-        <div className="control-card__hint">
-          {localizedHint ?? t("workspace.defaultHint")}
-        </div>
-      </section>
-
-      <section className="quick-library">
-        {liveSaved && (
-          <div className="review-banner">
-            <div className="review-banner__info">
-              <div className="review-banner__title">
-                {t("review.justRecorded")}
-                {renamingSaved ? (
-                  <input
-                    className="review-banner__input"
-                    value={savedNameDraft}
-                    autoFocus
-                    onChange={(e) => setSavedNameDraft(e.target.value)}
-                    onKeyDown={async (e) => {
-                      if (e.key === "Enter") {
-                        const next = savedNameDraft.trim();
-                        if (next && next !== liveSaved.name) {
-                          try {
-                            await api.rename(liveSaved.id, next);
-                            toast.push("ok", t("row.renamedToast", { name: next }));
-                            onChange();
-                          } catch (err) {
-                            toast.push(
-                              "err",
-                              t("row.renameFailed", {
-                                err: err instanceof Error ? err.message : String(err),
-                              }),
-                            );
-                          }
-                        }
-                        setRenamingSaved(false);
-                      } else if (e.key === "Escape") {
-                        setRenamingSaved(false);
-                      }
-                    }}
-                    onBlur={() => setRenamingSaved(false)}
-                  />
-                ) : (
-                  <span>{lang === "zh" ? `「${liveSaved.name}」` : `"${liveSaved.name}"`}</span>
-                )}
-              </div>
-              <div className="review-banner__meta">
-                {fmtDur(liveSaved.duration_s)} · {t("common.frames", { count: liveSaved.frame_count })}
-              </div>
-            </div>
-            <div className="review-banner__actions">
+            {settings.keyframe_editor_enabled && !settings.keyframe_editor_locked && (
               <button
                 type="button"
-                className="btn btn--primary btn--sm"
-                disabled={playDisabled}
-                onClick={async () => {
-                  try {
-                    await api.play(liveSaved.id, "once");
-                    onDismissSaved();
-                  } catch (e) {
-                    toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
-                  }
-                }}
+                className="cta-btn cta-btn--tile cta-btn--beta"
+                disabled={busy || !snapshot.slave_connected || snapshot.mode !== "standby"}
+                onClick={onOpenKeyframeEditor}
+                title={
+                  snapshot.slave_connected && snapshot.mode === "standby"
+                    ? t("workspace.openKeyframeEditorTitle")
+                    : t("workspace.openKeyframeEditorDisabledTitle")
+                }
               >
-                <PlayIcon size={11} />
-                <span>{t("review.previewNow")}</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn--ghost btn--sm"
-                onClick={() => {
-                  setSavedNameDraft(liveSaved.name);
-                  setRenamingSaved(true);
-                }}
-              >
-                {t("review.rename")}
-              </button>
-              <button
-                type="button"
-                className="btn btn--danger-outline btn--sm"
-                onClick={async () => {
-                  try {
-                    await api.remove(liveSaved.id);
-                    onDismissSaved();
-                    onChange();
-                    toast.push("info", t("review.discardedToast", { name: liveSaved.name }));
-                  } catch (e) {
-                    toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
-                  }
-                }}
-              >
-                {t("review.discardRerecord")}
-              </button>
-              <button
-                type="button"
-                className="mini-icon-btn"
-                onClick={onDismissSaved}
-                aria-label={t("review.dismissAria")}
-              >
-                <XIcon size={13} />
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div className="quick-library__header">
-          <div>
-            <div className="quick-library__title">{t("lib.title", { count: actions.length })}</div>
-            <div className="quick-library__sub">{t("lib.sub")}</div>
-          </div>
-          <div className="quick-library__header-actions">
-            <label className="search-field">
-              <SearchIcon size={13} />
-              <input
-                className="search-field__input"
-                placeholder={t("lib.filterPlaceholder")}
-                value={filterText}
-                onChange={(e) => setFilterText(e.target.value)}
-              />
-            </label>
-            {actions.length > RECENT_LIMIT && (
-              <button
-                type="button"
-                className="btn btn--ghost btn--sm"
-                onClick={onOpenPicker}
-              >
-                {t("lib.showAll", { count: actions.length })}
+                <span className="cta-btn__inner">
+                  <SlidersIcon size={12} />
+                  <span>{t("workspace.openKeyframeEditor")}</span>
+                  <span className="beta-badge">{t("workspace.betaBadge")}</span>
+                </span>
               </button>
             )}
           </div>
-        </div>
 
-        {selectedActions.length > 0 && (
-          <div className="queue-bar">
-            <div className="queue-bar__chips">
-              {selectedActions.map((a, i) => (
-                <span key={a.id} className="queue-chip-wrap">
-                  <span className="queue-chip">
-                    <b>{i + 1}</b>
-                    <span>{a.name}</span>
-                  </span>
-                  {i < selectedActions.length - 1 && (
-                    <span className="queue-chip__arrow">→</span>
+          {externalModes.length > 0 && (
+            <div className="ext-modes ext-modes--strip">
+              <div className="ext-modes__head">
+                <div className="ext-modes__title">{t("workspace.extSectionTitle")}</div>
+                <p className="ext-modes__sub">{t("workspace.extSectionDesc")}</p>
+              </div>
+              <div className="ext-modes__list">
+                {externalModes.map((m) => (
+                  <div key={m.id} className="ext-mode-card">
+                    <div className="ext-mode-card__meta">
+                      <div className="ext-mode-card__name">{m.name}</div>
+                      {m.description ? (
+                        <div className="ext-mode-card__desc" title={m.description}>
+                          {m.description}
+                        </div>
+                      ) : null}
+                    </div>
+                    <div className="ext-mode-card__actions">
+                      {m.ui_url && (
+                        <a
+                          className="icon-btn-sm"
+                          href={m.ui_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={t("workspace.extOpenNewTab")}
+                        >
+                          <ExternalLinkIcon size={13} />
+                        </a>
+                      )}
+                      {m.active ? (
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await api.stopExternalMode(m.id, true);
+                              toast.push("ok", t("workspace.extStoppedToast", { name: m.name }));
+                            } catch (e) {
+                              toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
+                            } finally {
+                              onChange();
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          {t("workspace.extStop")}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn--ext btn--sm"
+                          disabled={busy}
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: t("workspace.extSwitchConfirmTitle", { name: m.name }),
+                              description: m.requires_release
+                                ? t("workspace.extSwitchReleaseDesc")
+                                : t("workspace.extSwitchDirectDesc", { name: m.name }),
+                              confirmLabel: t("workspace.extSwitchConfirmBtn"),
+                            });
+                            if (!ok) return;
+                            setBusy(true);
+                            try {
+                              await api.startExternalMode(m.id);
+                              toast.push("ok", t("workspace.extSwitchedToast", { name: m.name }));
+                            } catch (e) {
+                              toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
+                            } finally {
+                              onChange();
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          {t("workspace.extSwitch")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {localizedHint && <div className="control-strip__hint">{localizedHint}</div>}
+        </section>
+
+        <section className="quick-library">
+          {liveSaved && (
+            <div className="review-banner">
+              <div className="review-banner__info">
+                <div className="review-banner__title">
+                  {t("review.justRecorded")}
+                  {renamingSaved ? (
+                    <input
+                      className="review-banner__input"
+                      value={savedNameDraft}
+                      autoFocus
+                      onChange={(e) => setSavedNameDraft(e.target.value)}
+                      onKeyDown={async (e) => {
+                        if (e.key === "Enter") {
+                          const next = savedNameDraft.trim();
+                          if (next && next !== liveSaved.name) {
+                            try {
+                              await api.rename(liveSaved.id, next);
+                              toast.push("ok", t("row.renamedToast", { name: next }));
+                              onChange();
+                            } catch (err) {
+                              toast.push(
+                                "err",
+                                t("row.renameFailed", {
+                                  err: err instanceof Error ? err.message : String(err),
+                                }),
+                              );
+                            }
+                          }
+                          setRenamingSaved(false);
+                        } else if (e.key === "Escape") {
+                          setRenamingSaved(false);
+                        }
+                      }}
+                      onBlur={() => setRenamingSaved(false)}
+                    />
+                  ) : (
+                    <span>{lang === "zh" ? `「${liveSaved.name}」` : `"${liveSaved.name}"`}</span>
                   )}
-                </span>
-              ))}
-              <span className="queue-bar__dur">
-                {t("lib.totalDur", { dur: fmtDur(totalSelectedDur) })}
-              </span>
+                </div>
+                <div className="review-banner__meta">
+                  {fmtDur(liveSaved.duration_s)} ·{" "}
+                  {t("common.frames", { count: liveSaved.frame_count })}
+                </div>
+              </div>
+              <div className="review-banner__actions">
+                <button
+                  type="button"
+                  className="btn btn--primary btn--sm"
+                  disabled={playDisabled}
+                  onClick={async () => {
+                    try {
+                      await api.play(liveSaved.id, "once");
+                      onDismissSaved();
+                    } catch (e) {
+                      toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
+                    }
+                  }}
+                >
+                  <PlayIcon size={11} />
+                  <span>{t("review.previewNow")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => {
+                    setSavedNameDraft(liveSaved.name);
+                    setRenamingSaved(true);
+                  }}
+                >
+                  {t("review.rename")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--danger-outline btn--sm"
+                  onClick={async () => {
+                    try {
+                      await api.remove(liveSaved.id);
+                      onDismissSaved();
+                      onChange();
+                      toast.push("info", t("review.discardedToast", { name: liveSaved.name }));
+                    } catch (e) {
+                      toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
+                    }
+                  }}
+                >
+                  {t("review.discardRerecord")}
+                </button>
+                <button
+                  type="button"
+                  className="mini-icon-btn"
+                  onClick={onDismissSaved}
+                  aria-label={t("review.dismissAria")}
+                >
+                  <XIcon size={13} />
+                </button>
+              </div>
             </div>
-            <div className="queue-bar__actions">
-              <button
-                type="button"
-                className="rec-row__btn rec-row__btn--ghost"
-                onClick={onClearSelection}
-              >
-                {t("lib.clearSelection")}
-              </button>
-              <button
-                type="button"
-                className="rec-row__btn rec-row__btn--loop"
-                disabled={playDisabled || busy}
-                onClick={() => void handlePlayQueue("loop")}
-              >
-                <LoopIcon size={12} />
-                <span>{t("lib.loopQueue")}</span>
-              </button>
-              <button
-                type="button"
-                className="rec-row__btn rec-row__btn--play"
-                disabled={playDisabled || busy}
-                onClick={() => void handlePlayQueue("once")}
-              >
-                <PlayIcon size={11} />
-                <span>{t("lib.playQueue")}</span>
-              </button>
-            </div>
-          </div>
-        )}
+          )}
 
-        {visibleActions.length === 0 ? (
-          <div className="quick-library__empty">
-            {filterText.trim()
-              ? t("lib.noMatch", { query: filterText.trim() })
-              : t("lib.empty")}
-          </div>
-        ) : (
-          <div className="quick-library__list">
-            {visibleActions.map((a) => {
-              const idx = selectedIds.indexOf(a.id);
-              return (
-                <RecordingRow
-                  key={a.id}
-                  action={a}
-                  variant="quick"
-                  playDisabled={playDisabled}
-                  showDelete
-                  selectable
-                  selected={idx >= 0}
-                  queueOrder={idx >= 0 ? idx + 1 : undefined}
-                  onToggleSelect={onToggleSelect}
-                  isAutoPlay={settings.auto_play_action_ids.includes(a.id)}
-                  onToggleAutoPlay={onToggleAutoPlay}
-                  onChange={onChange}
+          <div className="quick-library__header">
+            <div>
+              <div className="quick-library__title">
+                {t("lib.title", { count: actions.length })}
+              </div>
+              <div className="quick-library__sub">{t("lib.sub")}</div>
+            </div>
+            <div className="quick-library__header-actions">
+              <label className="search-field">
+                <SearchIcon size={13} />
+                <input
+                  className="search-field__input"
+                  placeholder={t("lib.filterPlaceholder")}
+                  value={filterText}
+                  onChange={(e) => setFilterText(e.target.value)}
                 />
-              );
-            })}
+              </label>
+              {actions.length > RECENT_LIMIT && (
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={onOpenPicker}
+                >
+                  {t("lib.showAll", { count: actions.length })}
+                </button>
+              )}
+            </div>
           </div>
-        )}
-      </section>
+
+          {selectedActions.length > 0 && (
+            <div className="queue-bar">
+              <div className="queue-bar__chips">
+                {selectedActions.map((a, i) => (
+                  <span key={a.id} className="queue-chip-wrap">
+                    <span className="queue-chip">
+                      <b>{i + 1}</b>
+                      <span>{a.name}</span>
+                    </span>
+                    {i < selectedActions.length - 1 && (
+                      <span className="queue-chip__arrow">→</span>
+                    )}
+                  </span>
+                ))}
+                <span className="queue-bar__dur">
+                  {t("lib.totalDur", { dur: fmtDur(totalSelectedDur) })}
+                </span>
+              </div>
+              <div className="queue-bar__actions">
+                <button
+                  type="button"
+                  className="rec-row__btn rec-row__btn--ghost"
+                  onClick={onClearSelection}
+                >
+                  {t("lib.clearSelection")}
+                </button>
+                <button
+                  type="button"
+                  className="rec-row__btn rec-row__btn--loop"
+                  disabled={playDisabled || busy}
+                  onClick={() => void handlePlayQueue("loop")}
+                >
+                  <LoopIcon size={12} />
+                  <span>{t("lib.loopQueue")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="rec-row__btn rec-row__btn--play"
+                  disabled={playDisabled || busy}
+                  onClick={() => void handlePlayQueue("once")}
+                >
+                  <PlayIcon size={11} />
+                  <span>{t("lib.playQueue")}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {visibleActions.length === 0 ? (
+            <div className="quick-library__empty">
+              {filterText.trim()
+                ? t("lib.noMatch", { query: filterText.trim() })
+                : t("lib.empty")}
+            </div>
+          ) : (
+            <div className="quick-library__list">
+              {visibleActions.map((a) => {
+                const idx = selectedIds.indexOf(a.id);
+                return (
+                  <RecordingRow
+                    key={a.id}
+                    action={a}
+                    variant="quick"
+                    active={inspectedAction?.id === a.id}
+                    playDisabled={playDisabled}
+                    showDelete
+                    selectable
+                    selected={idx >= 0}
+                    queueOrder={idx >= 0 ? idx + 1 : undefined}
+                    onToggleSelect={onToggleSelect}
+                    isAutoPlay={settings.auto_play_action_ids.includes(a.id)}
+                    onToggleAutoPlay={onToggleAutoPlay}
+                    onInspect={onInspectAction}
+                    onChange={onChange}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+
+      <div className="workspace-right">
+        <ActionTriggerPanel
+          action={inspectedAction}
+          focusSignal={inspectFocusSignal}
+          onChange={onChange}
+        />
+      </div>
     </div>
   );
 }

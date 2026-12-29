@@ -509,14 +509,31 @@ def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_pat
 
             # Re-record flow: same key AND same phrase prompts for take_over, then
             # succeeds and clears both key and invocation on the old action.
+            panel = page.locator(".trigger-panel")
             row_new.locator(".rec-row__more").click()
             row_new.get_by_role("menuitem", name="设置触发 Key").click()
-            row_new.get_by_label("触发 Key").fill("dance")
-            row_new.get_by_label("口令").fill("跳个舞\n跳舞")
-            row_new.locator(".rec-row__advanced-summary").click()
-            row_new.get_by_label("对象词").fill("机器人")
-            row_new.get_by_label("开场白").fill("看我表演")
-            row_new.get_by_role("button", name="保存", exact=True).click()
+            panel.get_by_label("触发 Key").fill("dance")
+            panel.get_by_label("触发 Key").press("Enter")
+            phrases_input = panel.get_by_label("口令")
+            phrases_input.fill("跳个舞")
+            phrases_input.press("Enter")
+            phrases_input.fill("Say Hi")
+            phrases_input.press("Enter")
+            # Space must NOT split "Say Hi" into two pills
+            panel.locator('.pill--phrase .pill__text', has_text="Say Hi").wait_for(timeout=3000)
+            # Double-click inline edit "Say Hi" -> "跳舞" and commit via Enter
+            panel.locator(".pill--phrase", has_text="Say Hi").dblclick()
+            inline_edit = panel.locator(".pill-editor__input")
+            inline_edit.wait_for(timeout=3000)
+            inline_edit.fill("跳舞")
+            inline_edit.press("Enter")
+            panel.locator(".pill--phrase .pill__text", has_text="跳舞").wait_for(timeout=3000)
+
+            panel.locator(".rec-row__advanced-summary").click()
+            panel.get_by_label("对象词").fill("机器人")
+            panel.get_by_label("对象词").press("Enter")
+            panel.get_by_label("开场白").fill("看我表演")
+            panel.get_by_role("button", name="保存", exact=True).click()
 
             dialog = page.get_by_role("alertdialog")
             dialog.wait_for(timeout=5000)
@@ -537,15 +554,28 @@ def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_pat
             }
             assert old_meta["key"] is None and old_meta["invocation"] is None
 
-            # Edit key + multi-line phrases + objects + start on the old action
+            # Edit key + multiple phrases + objects + start on the old action
             row_old.locator(".rec-row__more").click()
             row_old.get_by_role("menuitem", name="设置触发 Key").click()
-            row_old.get_by_label("触发 Key").fill("lift")
-            row_old.get_by_label("口令").fill("举起来\n抬起来")
-            row_old.locator(".rec-row__advanced-summary").click()
-            row_old.get_by_label("对象词").fill("机器人")
-            row_old.get_by_label("开场白").fill("看我的")
-            row_old.get_by_role("button", name="保存", exact=True).click()
+            panel.get_by_label("触发 Key").fill("lift")
+            panel.get_by_label("触发 Key").press("Enter")
+            phrases_input = panel.get_by_label("口令")
+            phrases_input.fill("举起来")
+            phrases_input.press("Enter")
+            phrases_input.fill("抬起来")
+            phrases_input.press("Enter")
+            # Test 2-stage Backspace arm -> Esc disarm (must keep both pills intact)
+            phrases_input.press("Backspace")
+            panel.locator(".pill--phrase.is-armed", has_text="抬起来").wait_for(timeout=3000)
+            phrases_input.press("Escape")
+            assert panel.locator(".pill--phrase.is-armed").count() == 0
+            assert panel.locator(".pill--phrase").count() == 2
+
+            panel.locator(".rec-row__advanced-summary").click()
+            panel.get_by_label("对象词").fill("机器人")
+            panel.get_by_label("对象词").press("Enter")
+            panel.get_by_label("开场白").fill("看我的")
+            panel.get_by_role("button", name="保存", exact=True).click()
 
             row_old.locator(".key-badge", has_text="lift").wait_for(timeout=5000)
             old_edited = _wait_action_state(
@@ -559,13 +589,12 @@ def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_pat
                 "start": "看我的",
             }
 
-            # Phrase conflict shows backend reason inline and does not prompt take_over
-            row_old.locator(".rec-row__more").click()
-            row_old.get_by_role("menuitem", name="设置触发 Key").click()
-            row_old.get_by_label("口令").fill(" 跳 个 舞！ ")
-            row_old.get_by_role("button", name="保存", exact=True).click()
+            # Phrase conflict shows backend reason inline, highlights conflicting pill, and does not prompt take_over
+            panel.get_by_label("口令").fill(" 跳 个 舞！ ")
+            panel.get_by_label("口令").press("Enter")
+            panel.get_by_role("button", name="保存", exact=True).click()
 
-            error_box = row_old.locator(".rec-row__form-error")
+            error_box = panel.locator(".rec-row__form-error")
             error_box.wait_for(timeout=5000)
             assert "新舞蹈" in error_box.inner_text()
             assert page.get_by_role("alertdialog").count() == 0
@@ -610,15 +639,19 @@ def test_e2e_setup_form_keeps_draft_across_refresh(browser, tmp_path: Path) -> N
             row_a.wait_for(timeout=5000)
             row_b.wait_for(timeout=5000)
 
+            panel = page.locator(".trigger-panel")
             row_a.locator(".rec-row__more").click()
             row_a.get_by_role("menuitem", name="设置触发 Key").click()
-            row_a.get_by_label("触发 Key").fill("typed-key")
-            row_a.get_by_label("口令").fill("草稿口令\n第二句")
-            row_a.get_by_label("对象词").fill("草稿对象")
-            row_a.get_by_label("开场白").fill("草稿开场")
+            panel.get_by_label("触发 Key", exact=True).fill("typed-key")
+            panel.get_by_label("触发 Key", exact=True).press("Enter")
+            panel.get_by_label("口令", exact=True).fill("草稿口令")
+            panel.get_by_label("口令", exact=True).press("Enter")
+            panel.get_by_label("对象词", exact=True).fill("草稿对象")
+            panel.get_by_label("对象词", exact=True).press("Enter")
+            panel.get_by_label("开场白", exact=True).fill("草稿开场")
 
             # Server-side data changes; then trigger an in-app action-list refresh
-            # by renaming another action (stays in standby, same mounted row).
+            # by renaming another action (stays in standby, same mounted panel).
             updated = _http_json(
                 base_url,
                 "PATCH",
@@ -641,30 +674,26 @@ def test_e2e_setup_form_keeps_draft_across_refresh(browser, tmp_path: Path) -> N
             page.locator(".rec-row", has_text="刷新触发改名").wait_for(timeout=5000)
             row_a.locator(".key-badge", has_text="server-key").wait_for(timeout=5000)
 
-            # Form stays open and typed drafts are untouched
-            key_input = row_a.get_by_label("触发 Key")
-            key_input.wait_for(timeout=3000)
-            assert key_input.input_value() == "typed-key"
-            assert row_a.get_by_label("口令").input_value() == "草稿口令\n第二句"
-            assert row_a.get_by_label("对象词").input_value() == "草稿对象"
-            assert row_a.get_by_label("开场白").input_value() == "草稿开场"
+            # Inspector stays open and typed drafts are untouched
+            panel.locator(".key-pill", has_text="typed-key").wait_for(timeout=3000)
+            panel.locator(".pill--phrase .pill__text", has_text="草稿口令").wait_for(timeout=3000)
+            panel.locator(".pill--object .pill__text", has_text="草稿对象").wait_for(timeout=3000)
+            assert panel.get_by_label("开场白").input_value() == "草稿开场"
 
-            # Cancel discards drafts; reopening shows latest server data
-            row_a.get_by_role("button", name="取消", exact=True).click()
-            key_input.wait_for(state="detached", timeout=3000)
-            row_a.locator(".rec-row__more").click()
-            row_a.get_by_role("menuitem", name="设置触发 Key").click()
-            assert row_a.get_by_label("触发 Key").input_value() == "server-key"
-            assert row_a.get_by_label("口令").input_value() == "服务端口令"
-            assert row_a.get_by_label("对象词").input_value() == "服务端对象"
-            assert row_a.get_by_label("开场白").input_value() == "服务端开场"
+            # Cancel discards drafts and immediately reflects latest server data
+            panel.get_by_role("button", name="取消", exact=True).click()
+            panel.locator(".key-pill", has_text="server-key").wait_for(timeout=3000)
+            panel.locator(".pill--phrase .pill__text", has_text="服务端口令").wait_for(timeout=3000)
+            panel.locator(".pill--object .pill__text", has_text="服务端对象").wait_for(timeout=3000)
+            assert panel.get_by_label("开场白").input_value() == "服务端开场"
 
-            # Save success also leaves the form showing the latest saved values
-            row_a.get_by_label("触发 Key").fill("saved-key")
-            row_a.get_by_label("开场白").fill("已保存开场")
-            row_a.get_by_role("button", name="保存", exact=True).click()
+            # Save success updates server and shows the latest saved values in the inspector
+            panel.locator(".key-pill").dblclick()
+            panel.get_by_label("触发 Key").fill("saved-key")
+            panel.get_by_label("触发 Key").press("Enter")
+            panel.get_by_label("开场白").fill("已保存开场")
+            panel.get_by_role("button", name="保存", exact=True).click()
             row_a.locator(".key-badge", has_text="saved-key").wait_for(timeout=5000)
-            row_a.get_by_label("触发 Key").wait_for(state="detached", timeout=3000)
             saved = _wait_action_state(
                 base_url,
                 draft_id,
@@ -672,10 +701,8 @@ def test_e2e_setup_form_keeps_draft_across_refresh(browser, tmp_path: Path) -> N
                 and a.get("invocation", {}).get("start") == "已保存开场",
             )
             assert saved["invocation"]["phrases"] == ["服务端口令"]
-            row_a.locator(".rec-row__more").click()
-            row_a.get_by_role("menuitem", name="设置触发 Key").click()
-            assert row_a.get_by_label("触发 Key").input_value() == "saved-key"
-            assert row_a.get_by_label("开场白").input_value() == "已保存开场"
+            panel.locator(".key-pill", has_text="saved-key").wait_for(timeout=3000)
+            assert panel.get_by_label("开场白").input_value() == "已保存开场"
             assert page_errors == []
         finally:
             ctx.close()
@@ -723,16 +750,17 @@ def test_e2e_bilingual_switch_login_console_and_persistence(browser, tmp_path: P
             page.get_by_role("button", name="Device & Settings").wait_for(timeout=3000)
             page.get_by_role("button", name="Sign Out", exact=True).wait_for(timeout=3000)
 
-            # Verify showroom trigger key / voice phrases form in English
+            # Verify showroom trigger key / voice phrases inspector in English
+            panel = page.locator(".trigger-panel")
             row = page.locator(".rec-row", has_text="挥手致意")
             row.locator(".rec-row__more").click()
             row.get_by_role("menuitem", name="Set Trigger Key").click()
-            row.get_by_label("Trigger Key").wait_for(timeout=3000)
-            row.get_by_label("Voice Phrases").wait_for(timeout=3000)
-            row.locator(".rec-row__advanced-summary").click()
-            row.get_by_label("Target Objects").wait_for(timeout=3000)
-            row.get_by_label("Opening Line").wait_for(timeout=3000)
-            row.get_by_role("button", name="Cancel", exact=True).click()
+            panel.get_by_label("Trigger Key", exact=True).wait_for(timeout=3000)
+            panel.get_by_label("Voice Phrases", exact=True).wait_for(timeout=3000)
+            panel.locator(".rec-row__advanced-summary").click()
+            panel.get_by_label("Target Objects", exact=True).wait_for(timeout=3000)
+            panel.get_by_label("Opening Line", exact=True).wait_for(timeout=3000)
+            panel.get_by_role("button", name="Cancel", exact=True).wait_for(timeout=3000)
 
             # Verify Device Drawer in English (3 tabs)
             page.get_by_role("button", name="Device & Settings").click()
