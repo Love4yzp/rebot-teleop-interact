@@ -758,6 +758,7 @@ class Controller:
         self.last_output_joint_states: Optional[dict] = None # last slave write / measured base
         self.frame_count: int = 0
         self.last_error: Optional[str] = None
+        self._last_standby_master_read: float = 0.0
 
         # Hardware (managed dynamically by hardware supervisor under _probe_lock)
         self.master: Optional[PiPER_MateAgilex | MockMaster] = None
@@ -2947,11 +2948,67 @@ class Controller:
                 self._active_run_last_send_ok = bool(sent_ok)
         return send_js if sent_ok else None
 
+    def step_once(self, dt: float) -> None:
+        """Advance the controller state machine by one control tick.
+
+        Reused by ``run()`` so tests and headless callers exercise the exact
+        production tick sequencing, epoch guards, safety gates, and frame counts.
+        """
+        self._tick_autoplay()
+        with self.lock:
+            mode = self.mode
+            loop_epoch = self._motion_epoch
+
+        if mode in ("follow", "record"):
+            js = self._read_master_live()
+            if js:
+                sent = self._send_safely(
+                    js, dt, source=mode, expected_epoch=loop_epoch
+                )
+                if sent is not None:
+                    if mode == "record":
+                        with self.lock:
+                            if self._motion_epoch == loop_epoch:
+                                self._update_recording(sent)
+                    self.frame_count += 1
+        elif mode == "transition":
+            js, should_disable, epoch = self._update_transition_with_epoch()
+            if js:
+                sent = self._send_safely(
+                    js, dt, source="transition", expected_epoch=epoch
+                )
+                if sent is not None:
+                    self.frame_count += 1
+            if should_disable:
+                self._finish_home_and_disable(expected_epoch=epoch)
+        elif mode == "playback":
+            js, epoch = self._update_playback_with_epoch()
+            if js:
+                sent = self._send_safely(
+                    js, dt, source="playback", expected_epoch=epoch
+                )
+                if sent is not None:
+                    self.frame_count += 1
+        elif mode == "return_to_follow":
+            js, epoch = self._update_return_to_follow_with_epoch()
+            if js:
+                sent = self._send_safely(
+                    js, dt, source="return_to_follow", expected_epoch=epoch
+                )
+                if sent is not None:
+                    self.frame_count += 1
+        elif mode == "standby":
+            now_mono = time.monotonic()
+            if self.master is not None and (now_mono - self._last_standby_master_read) >= 0.25:
+                self._last_standby_master_read = now_mono
+                self._read_master_live()
+        elif mode in ("paused", "offline", "released"):
+            pass
+
     def run(self) -> None:
         update_interval = 1.0 / max(1, self.cfg.update_rate_hz)
         push_interval = 1.0 / max(1, self.cfg.ws_push_hz)
         last_push = 0.0
-        last_standby_master_read = 0.0
 
         self.start_hardware_supervisor()
         log.info("Control loop @ %dHz starting (standby-first auto-online)", self.cfg.update_rate_hz)
@@ -2959,55 +3016,7 @@ class Controller:
             while self.running:
                 loop_start = time.monotonic()
                 try:
-                    self._tick_autoplay()
-                    with self.lock:
-                        mode = self.mode
-                        loop_epoch = self._motion_epoch
-
-                    if mode in ("follow", "record"):
-                        js = self._read_master_live()
-                        if js:
-                            sent = self._send_safely(
-                                js, update_interval, source=mode, expected_epoch=loop_epoch
-                            )
-                            if sent is not None:
-                                if mode == "record":
-                                    with self.lock:
-                                        if self._motion_epoch == loop_epoch:
-                                            self._update_recording(sent)
-                                self.frame_count += 1
-                    elif mode == "transition":
-                        js, should_disable, epoch = self._update_transition_with_epoch()
-                        if js:
-                            sent = self._send_safely(
-                                js, update_interval, source="transition", expected_epoch=epoch
-                            )
-                            if sent is not None:
-                                self.frame_count += 1
-                        if should_disable:
-                            self._finish_home_and_disable(expected_epoch=epoch)
-                    elif mode == "playback":
-                        js, epoch = self._update_playback_with_epoch()
-                        if js:
-                            sent = self._send_safely(
-                                js, update_interval, source="playback", expected_epoch=epoch
-                            )
-                            if sent is not None:
-                                self.frame_count += 1
-                    elif mode == "return_to_follow":
-                        js, epoch = self._update_return_to_follow_with_epoch()
-                        if js:
-                            sent = self._send_safely(
-                                js, update_interval, source="return_to_follow", expected_epoch=epoch
-                            )
-                            if sent is not None:
-                                self.frame_count += 1
-                    elif mode == "standby":
-                        if self.master is not None and (loop_start - last_standby_master_read) >= 0.25:
-                            last_standby_master_read = loop_start
-                            self._read_master_live()
-                    elif mode in ("paused", "offline", "released"):
-                        pass
+                    self.step_once(update_interval)
 
                     now = time.monotonic()
                     if now - last_push >= push_interval:
