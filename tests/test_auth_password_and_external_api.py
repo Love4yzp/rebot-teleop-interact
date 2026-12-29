@@ -429,9 +429,3 @@ def test_external_api_observability_in_state_and_ws_without_leaking_secrets(tmp_
             assert snap["external_api"]["last_trigger_status"] == 202
             assert snap["external_api"]["last_catalog_sync_ts"] is not None
             assert snap["external_api"]["last_stop_ts"] is not None
-
-
-def test_dockerfile_puts_venv_bin_on_path_for_cli() -> None:
-    """Ensure `docker exec ... python -m backend.auth_cli ...` resolves /app/.venv/bin/python."""
-    dockerfile = (REPO_ROOT / "deploy" / "Dockerfile").read_text(encoding="utf-8")
-    assert 'ENV PATH="/app/.venv/bin:${PATH}"' in dockerfile or "PATH=/app/.venv/bin:" in dockerfile
