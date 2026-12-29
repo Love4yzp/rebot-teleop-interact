@@ -82,7 +82,7 @@ Preserve all of these on every change:
 
 ## Storage and Frontend Contracts
 
-- Actions live in `recordings/actions/<uuid>.json` (atomic `.tmp` rename, sorted by ISO-8601 `created_at`). Settings live in `recordings/settings.json`. Legacy `recordings/slot_<N>.json` files auto-import once when `actions/` is empty.
+- Actions live in `recordings/actions/<uuid>.json` (atomic `.tmp` rename, sorted by ISO-8601 `created_at`). Settings live in `recordings/settings.json`. Legacy `recordings/slot_<N>.json` files auto-import once when `actions/` is empty. Built-in default actions live in `backend/seed_actions/` and are seeded once on an empty library unless `recordings/.seeded_defaults` exists (controlled by `REBOT_SEED_DEFAULT_ACTIONS`, default `1`).
 - Frontend uses React + Vite + TypeScript + Tailwind utility classes and custom tokens in `frontend/src/index.css` (no DaisyUI).
 - `frontend/src/useWs.ts` is the sole state source and computes `elapsed` from `snapshot.ts` relative to the mode/action start; keep this contract when extending snapshots.
 
