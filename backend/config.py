@@ -1,29 +1,52 @@
 """Environment-variable backed configuration."""
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 
-def _env_float(key: str, default: float) -> float:
+def _env_float(
+    key: str,
+    default: float,
+    lo: float | None = None,
+    hi: float | None = None,
+) -> float:
     raw = os.environ.get(key)
     if raw is None:
         return default
     try:
-        return float(raw)
+        val = float(raw)
     except ValueError:
         return default
+    if not math.isfinite(val):
+        return default
+    if lo is not None and val < lo:
+        return lo
+    if hi is not None and val > hi:
+        return hi
+    return val
 
 
-def _env_int(key: str, default: int) -> int:
+def _env_int(
+    key: str,
+    default: int,
+    lo: int | None = None,
+    hi: int | None = None,
+) -> int:
     raw = os.environ.get(key)
     if raw is None:
         return default
     try:
-        return int(raw)
+        val = int(raw)
     except ValueError:
         return default
+    if lo is not None and val < lo:
+        return lo
+    if hi is not None and val > hi:
+        return hi
+    return val
 
 
 def _env_bool(key: str, default: bool) -> bool:
@@ -102,40 +125,48 @@ class Config:
         admin_token = (os.environ.get("REBOT_ADMIN_TOKEN") or "").strip() or None
         origins_raw = os.environ.get("REBOT_ALLOWED_ORIGINS") or ""
         allowed_origins = tuple(o.strip() for o in origins_raw.split(",") if o.strip())
-        raw_kf_vel = _env_float("REBOT_KEYFRAME_MAX_VEL", 0.45)
-        keyframe_max_vel = max(0.05, min(2.0, raw_kf_vel)) if raw_kf_vel == raw_kf_vel else 0.45
+        update_rate_hz = _env_int("REBOT_UPDATE_HZ", 30, 10, 200)
+        ws_push_hz = _env_int("REBOT_WS_PUSH_HZ", 10, 1, update_rate_hz)
+        max_joint_vel_rad_s = _env_float("REBOT_MAX_JOINT_VEL", 4.0, 0.05, 10.0)
+        transition_max_vel_rad_s = _env_float(
+            "REBOT_TRANSITION_MAX_VEL",
+            0.9,
+            0.05,
+            min(3.0, max_joint_vel_rad_s),
+        )
+        keyframe_max_vel = _env_float("REBOT_KEYFRAME_MAX_VEL", 0.45, 0.05, 2.0)
         return cls(
             master_port=os.environ.get("MASTER_PORT") or None,
             slave_port=os.environ.get("SLAVE_PORT") or None,
-            baudrate=_env_int("REBOT_BAUDRATE", 921600),
-            update_rate_hz=_env_int("REBOT_UPDATE_HZ", 30),
+            baudrate=_env_int("REBOT_BAUDRATE", 921600, 1200, 10_000_000),
+            update_rate_hz=update_rate_hz,
             gripper_exist=_env_bool("REBOT_GRIPPER", True),
             mock=_env_bool("REBOT_MOCK", False),
             mock_slave=_env_bool("REBOT_MOCK_SLAVE", True),
             mock_master=_env_bool("REBOT_MOCK_MASTER", True),
-            hardware_probe_interval_s=_env_float("REBOT_PROBE_INTERVAL", 1.5),
+            hardware_probe_interval_s=_env_float("REBOT_PROBE_INTERVAL", 1.5, 0.1, 60.0),
             mode_lock_path=os.environ.get("REBOT_MODE_LOCK_PATH") or None,
             recordings_dir=recordings,
-            return_time_s=_env_float("REBOT_RETURN_TIME", 2.0),
-            transition_time_s=_env_float("REBOT_TRANSITION_TIME", 0.6),
-            follow_transition_time_s=_env_float("REBOT_FOLLOW_TRANSITION_TIME", 1.5),
-            queue_blend_time_s=_env_float("REBOT_QUEUE_BLEND_TIME", 0.6),
-            loop_blend_time_s=_env_float("REBOT_LOOP_BLEND_TIME", 0.35),
-            end_hold_time_s=_env_float("REBOT_END_HOLD_TIME", 0.15),
-            home_disable_time_s=_env_float("REBOT_HOME_DISABLE_TIME", 2.0),
-            record_filter_alpha=_env_float("REBOT_RECORD_FILTER", 0.35),
-            min_record_interval_s=_env_float("REBOT_MIN_REC_INTERVAL", 0.01),
-            min_joint_change_rad=_env_float("REBOT_MIN_JOINT_CHANGE", 0.003),
+            return_time_s=_env_float("REBOT_RETURN_TIME", 2.0, 0.05, 30.0),
+            transition_time_s=_env_float("REBOT_TRANSITION_TIME", 0.6, 0.05, 30.0),
+            follow_transition_time_s=_env_float("REBOT_FOLLOW_TRANSITION_TIME", 1.5, 0.05, 30.0),
+            queue_blend_time_s=_env_float("REBOT_QUEUE_BLEND_TIME", 0.6, 0.05, 30.0),
+            loop_blend_time_s=_env_float("REBOT_LOOP_BLEND_TIME", 0.35, 0.05, 30.0),
+            end_hold_time_s=_env_float("REBOT_END_HOLD_TIME", 0.15, 0.0, 10.0),
+            home_disable_time_s=_env_float("REBOT_HOME_DISABLE_TIME", 2.0, 0.05, 30.0),
+            record_filter_alpha=_env_float("REBOT_RECORD_FILTER", 0.35, 0.01, 1.0),
+            min_record_interval_s=_env_float("REBOT_MIN_REC_INTERVAL", 0.01, 0.0, 1.0),
+            min_joint_change_rad=_env_float("REBOT_MIN_JOINT_CHANGE", 0.003, 0.0, 0.5),
             safety_default_enabled=_env_bool("REBOT_SAFETY_DEFAULT", True),
-            max_joint_vel_rad_s=_env_float("REBOT_MAX_JOINT_VEL", 4.0),
-            transition_max_vel_rad_s=_env_float("REBOT_TRANSITION_MAX_VEL", 0.9),
-            spike_threshold_rad=_env_float("REBOT_SPIKE_THRESHOLD", 1.5),
-            recover_blend_time_s=_env_float("REBOT_RECOVER_BLEND_TIME", 2.0),
+            max_joint_vel_rad_s=max_joint_vel_rad_s,
+            transition_max_vel_rad_s=transition_max_vel_rad_s,
+            spike_threshold_rad=_env_float("REBOT_SPIKE_THRESHOLD", 1.5, 0.05, math.pi),
+            recover_blend_time_s=_env_float("REBOT_RECOVER_BLEND_TIME", 2.0, 0.05, 30.0),
             auto_play_action=os.environ.get("REBOT_AUTO_PLAY_ACTION") or None,
-            auto_play_delay_s=_env_float("REBOT_AUTO_PLAY_DELAY", 3.0),
-            ws_push_hz=_env_int("REBOT_WS_PUSH_HZ", 10),
-            master_baudrate=_env_int("MASTER_BAUDRATE", 0) or None,
-            gripper_force=max(50, min(5000, _env_int("REBOT_GRIPPER_FORCE", 350))),
+            auto_play_delay_s=_env_float("REBOT_AUTO_PLAY_DELAY", 3.0, 0.0, 300.0),
+            ws_push_hz=ws_push_hz,
+            master_baudrate=_env_int("MASTER_BAUDRATE", 0, 0, 10_000_000) or None,
+            gripper_force=_env_int("REBOT_GRIPPER_FORCE", 350, 50, 5000),
             external_modes_file=external_modes_file,
             disable_auto_play=_env_bool("REBOT_DISABLE_AUTO_PLAY", False),
             keyframe_max_vel_rad_s=keyframe_max_vel,
@@ -144,6 +175,6 @@ class Config:
             admin_token=admin_token,
             require_auth=_env_bool("REBOT_REQUIRE_AUTH", False),
             allowed_origins=allowed_origins,
-            auth_cookie_ttl_s=max(60, _env_int("REBOT_AUTH_COOKIE_TTL_S", 7 * 86400)),
-            idempotency_max_entries=max(256, _env_int("REBOT_IDEMPOTENCY_MAX_ENTRIES", 512)),
+            auth_cookie_ttl_s=_env_int("REBOT_AUTH_COOKIE_TTL_S", 7 * 86400, 60),
+            idempotency_max_entries=_env_int("REBOT_IDEMPOTENCY_MAX_ENTRIES", 512, 256),
         )
