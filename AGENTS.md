@@ -93,3 +93,9 @@ Preserve all of these on every change:
 - `deploy/docker-compose.showroom.yml` overrides the base stack for exhibition deployments (`nice -10` + `SYS_NICE`, pinned `SLAVE_PORT`, `MASTER_PORT=none`, `REBOT_REQUIRE_AUTH=1`, boot auto-play disabled).
 - Keep `../frontend/dist` out of docker-compose volume mounts so the host does not mask the Stage-1 image build.
 - Mount FastAPI `StaticFiles` at `/` last in `build_app()` so `/api/*` and `/ws` always take precedence; register `AuthMiddleware` (`backend/auth.py`) after CORS/routes so it wraps every HTTP and WebSocket request outermost.
+
+## Testing Layers (L1 / L2 / L3)
+
+- **L1 — Contract / BDD**: assert public HTTP/WS APIs, protocols, safety invariants, and zero browser console/page errors; couple checks to user-visible contracts rather than private methods or internal CSS classes.
+- **L2 — Golden Eval (`@pytest.mark.golden`)**: evaluate physical motion-quality metrics on fixed trajectories and boundary cases so better algorithms pass unchanged.
+- **L3 — Sanity Bounds (`tests/test_config_sanity.py`)**: verify config, env-var, Compose, and Dockerfile validity within safe physical and security bounds; assert acceptable ranges rather than exact tuning defaults.
