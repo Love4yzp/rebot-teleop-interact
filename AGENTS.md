@@ -31,6 +31,7 @@ uv run python scripts/import_lerobot_recordings.py <src_dir> --dest ./recordings
 
 - Read `docs/architecture.md` for product scope vs `Seeed-Solution/rebot-armd` and the external-mode plugin contract (`backend/external_modes.py`).
 - Read `docs/standby-auto-online-plan.md` when changing the state machine, hot-plug flow, safety thresholds, boot auto-play, or hardware release/claim.
+- Read `docs/showroom/contract.md` and `docs/showroom/acceptance.md` when changing auth (`backend/auth.py`), action keys, `/api/trigger`, `/api/runs/{run_id}`, or pinned serial port behavior.
 - Read `backend/config.py` for the full environment variable list and defaults.
 - Read `backend/app.py` for REST and WebSocket endpoints.
 - Read `backend/models.py` and `frontend/src/modeStyle.ts` when adding or renaming a controller mode.
@@ -88,5 +89,6 @@ Preserve all of these on every change:
 ## Deployment Gotchas
 
 - `deploy/docker-compose.yml` binds `/dev:/dev` for live USB hot-plug and pins `device_cgroup_rules` to char majors `188` (CH340), `166` (CDC ACM), and `170` (CH343). Verify host majors with `ls -l /dev/ttyUSB* /dev/ttyACM*` on a new kernel.
+- `deploy/docker-compose.showroom.yml` overrides the base stack for exhibition deployments (`nice -10` + `SYS_NICE`, pinned `SLAVE_PORT`, `MASTER_PORT=none`, `REBOT_REQUIRE_AUTH=1`, boot auto-play disabled).
 - Keep `../frontend/dist` out of docker-compose volume mounts so the host does not mask the Stage-1 image build.
-- Mount FastAPI `StaticFiles` at `/` last in `build_app()` so `/api/*` and `/ws` always take precedence.
+- Mount FastAPI `StaticFiles` at `/` last in `build_app()` so `/api/*` and `/ws` always take precedence; register `AuthMiddleware` (`backend/auth.py`) after CORS/routes so it wraps every HTTP and WebSocket request outermost.

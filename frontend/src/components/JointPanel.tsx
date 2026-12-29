@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useI18n } from "../i18n";
 import { MODE_STYLE } from "../modeStyle";
 import type { ControllerMode } from "../types";
 import { ChevronDownIcon, ChevronUpIcon } from "./Icons";
@@ -75,6 +76,7 @@ export function JointPanel({
   slaveConnected = false,
   masterConnected = false,
 }: Props) {
+  const { t } = useI18n();
   const [unit, setUnit] = useState<"deg" | "rad">("deg");
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -103,26 +105,26 @@ export function JointPanel({
         aria-expanded={mobileOpen}
       >
         <span className="joint-panel__mobile-left">
-          <span className="joint-panel__mobile-title">7 轴遥测</span>
+          <span className="joint-panel__mobile-title">{t("joint.mobileTitle")}</span>
           {!slaveConnected ? (
-            <span className="joint-panel__mobile-sub">等待从臂上线</span>
+            <span className="joint-panel__mobile-sub">{t("joint.waitingSlave")}</span>
           ) : warnings.length > 0 ? (
             <span className="joint-panel__mobile-warn">
-              {warnings.join(" / ")} 接近软限位
+              {t("joint.nearSoftLimit", { joints: warnings.join(" / ") })}
             </span>
           ) : (
-            <span className="joint-panel__mobile-sub">全部轴在安全范围内</span>
+            <span className="joint-panel__mobile-sub">{t("joint.allSafe")}</span>
           )}
         </span>
         <span className="joint-panel__mobile-toggle">
           {mobileOpen ? (
             <>
-              <span>收起</span>
+              <span>{t("joint.collapse")}</span>
               <ChevronUpIcon size={13} />
             </>
           ) : (
             <>
-              <span>展开</span>
+              <span>{t("joint.expand")}</span>
               <ChevronDownIcon size={13} />
             </>
           )}
@@ -131,8 +133,8 @@ export function JointPanel({
 
       <div className="joint-panel__content">
         <div className="joint-panel__top">
-          <span className="joint-panel__header">关节遥测</span>
-          <div className="unit-seg" role="group" aria-label="角度单位">
+          <span className="joint-panel__header">{t("joint.header")}</span>
+          <div className="unit-seg" role="group" aria-label={t("joint.unitAria")}>
             <button
               type="button"
               className={`unit-seg__btn${unit === "deg" ? " is-active" : ""}`}
@@ -169,8 +171,11 @@ export function JointPanel({
                     className={`joint-bar__value${nearLimit ? " is-warn" : ""}`}
                     title={
                       present
-                        ? `范围: ${formatVal(j.range[0])} ~ ${formatVal(j.range[1])}`
-                        : "无数据"
+                        ? t("joint.rangeTitle", {
+                            min: formatVal(j.range[0]),
+                            max: formatVal(j.range[1]),
+                          })
+                        : t("joint.noData")
                     }
                   >
                     {present ? formatVal(v) : "—"}
@@ -196,7 +201,7 @@ export function JointPanel({
                     <div
                       className="joint-bar__ghost"
                       style={{ left: `calc(${masterNorm * 100}% - 1.5px)` }}
-                      title={`主臂当前位置: ${formatVal(mv)}`}
+                      title={t("joint.masterPosTitle", { val: formatVal(mv) })}
                     />
                   )}
                 </div>
@@ -208,17 +213,17 @@ export function JointPanel({
         <div className="joint-panel__legend">
           <span>
             <i style={{ background: accent }} />
-            从臂当前角
+            {t("joint.legendSlave")}
           </span>
           {mjs && (
             <span>
               <i style={{ background: "var(--accent-idle)" }} />
-              主臂位姿
+              {t("joint.legendMaster")}
             </span>
           )}
           <span>
             <i style={{ background: "var(--accent-paused)" }} />
-            距限位 &lt;8%
+            {t("joint.legendLimit")}
           </span>
         </div>
       </div>

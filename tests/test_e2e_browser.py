@@ -77,8 +77,8 @@ def _seed_action(recordings_dir: Path, name: str, duration_s: float = 0.6) -> st
     return action.id
 
 
-def _make_e2e_cfg(tmp_path: Path, external_modes_file: Path | None = None) -> Config:
-    return Config(
+def _make_e2e_cfg(tmp_path: Path, external_modes_file: Path | None = None, **overrides) -> Config:
+    base = dict(
         master_port=None,
         slave_port=None,
         baudrate=921600,
@@ -110,6 +110,8 @@ def _make_e2e_cfg(tmp_path: Path, external_modes_file: Path | None = None) -> Co
         ws_push_hz=15,
         external_modes_file=external_modes_file,
     )
+    base.update(overrides)
+    return Config(**base)
 
 
 @contextmanager
@@ -426,6 +428,521 @@ def test_e2e_queue_chips_stepper_and_post_record_review(browser, tmp_path: Path)
             review.wait_for(timeout=5000)
             review.get_by_role("button", name="丢弃重录").click()
             review.wait_for(state="detached", timeout=5000)
+            assert page_errors == []
+        finally:
+            ctx.close()
+
+
+def test_e2e_a52_token_mode_login_snapshot_and_playback(browser, tmp_path: Path) -> None:
+    """A52: In token mode, login via UI cookie flow, receive WS snapshot, and play action."""
+    admin_tok = "e2e-admin-secret-123"
+    trigger_tok = "e2e-trigger-secret-456"
+    cfg = _make_e2e_cfg(
+        tmp_path,
+        admin_token=admin_tok,
+        trigger_token=trigger_tok,
+        require_auth=True,
+    )
+    _seed_action(cfg.recordings_dir, "展厅跳舞", duration_s=0.45)
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            page.get_by_text("需要管理员登录", exact=True).wait_for(timeout=5000)
+
+            # Wrong token rejected inline
+            page.get_by_label("管理员令牌").fill("wrong-token")
+            page.get_by_role("button", name="登录", exact=True).click()
+            page.get_by_role("alert").wait_for(timeout=5000)
+
+            # Valid admin token logs in, receives WS snapshot, and plays action
+            page.get_by_label("管理员令牌").fill(admin_tok)
+            page.get_by_role("button", name="登录", exact=True).click()
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+            page.get_by_text("展厅跳舞", exact=True).wait_for(timeout=5000)
+
+            row = page.locator(".rec-row", has_text="展厅跳舞")
+            row.get_by_role("button", name="执行", exact=True).click()
+            page.locator(".mode-indicator__title", has_text="执行中").wait_for(timeout=5000)
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=6000)
+            assert page_errors == []
+        finally:
+            ctx.close()
+
+
+def _actions_by_id(base_url: str) -> dict[str, dict]:
+    with urllib.request.urlopen(f"{base_url}/api/actions", timeout=3) as resp:
+        return {item["id"]: item for item in json.load(resp)}
+
+
+def _wait_action_state(base_url: str, action_id: str, predicate, timeout_s: float = 5.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    last: dict | None = None
+    while time.monotonic() < deadline:
+        last = _actions_by_id(base_url).get(action_id)
+        if last is not None and predicate(last):
+            return last
+        time.sleep(0.05)
+    raise AssertionError(f"action {action_id} did not reach expected state; last={last!r}")
+
+
+def test_e2e_action_invocation_key_takeover_and_phrase_conflict(browser, tmp_path: Path) -> None:
+    """Contract v1.6: edit key/phrases/objects/start, confirm take_over on key conflict, show phrase conflict."""
+    cfg = _make_e2e_cfg(tmp_path)
+    old_id = _seed_action(cfg.recordings_dir, "旧舞蹈", duration_s=0.35)
+    new_id = _seed_action(cfg.recordings_dir, "新舞蹈", duration_s=0.35)
+    lib = ActionLibrary(cfg.recordings_dir)
+    lib.update(
+        old_id,
+        key="dance",
+        invocation={"phrases": ["跳个舞"], "objects": [], "start": "好，看我跳。"},
+    )
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+            row_new = page.locator(".rec-row", has_text="新舞蹈")
+            row_new.wait_for(timeout=5000)
+            row_old = page.locator(".rec-row", has_text="旧舞蹈")
+            row_old.wait_for(timeout=5000)
+
+            # Re-record flow: same key AND same phrase prompts for take_over, then
+            # succeeds and clears both key and invocation on the old action.
+            row_new.locator(".rec-row__more").click()
+            row_new.get_by_role("menuitem", name="设置触发 Key").click()
+            row_new.get_by_label("触发 Key").fill("dance")
+            row_new.get_by_label("口令").fill("跳个舞\n跳舞")
+            row_new.locator(".rec-row__advanced-summary").click()
+            row_new.get_by_label("对象词").fill("机器人")
+            row_new.get_by_label("开场白").fill("看我表演")
+            row_new.get_by_role("button", name="保存", exact=True).click()
+
+            dialog = page.get_by_role("alertdialog")
+            dialog.wait_for(timeout=5000)
+            dialog_text = dialog.inner_text()
+            assert "旧舞蹈" in dialog_text
+            assert "口令与开场白" in dialog_text and "清除" in dialog_text
+            dialog.get_by_role("button", name="确认接管").click()
+
+            row_new.locator(".key-badge", has_text="dance").wait_for(timeout=5000)
+            new_meta = _wait_action_state(
+                base_url, new_id, lambda a: a["key"] == "dance" and a.get("invocation") is not None
+            )
+            old_meta = _actions_by_id(base_url)[old_id]
+            assert new_meta["invocation"] == {
+                "phrases": ["跳个舞", "跳舞"],
+                "objects": ["机器人"],
+                "start": "看我表演",
+            }
+            assert old_meta["key"] is None and old_meta["invocation"] is None
+
+            # Edit key + multi-line phrases + objects + start on the old action
+            row_old.locator(".rec-row__more").click()
+            row_old.get_by_role("menuitem", name="设置触发 Key").click()
+            row_old.get_by_label("触发 Key").fill("lift")
+            row_old.get_by_label("口令").fill("举起来\n抬起来")
+            row_old.locator(".rec-row__advanced-summary").click()
+            row_old.get_by_label("对象词").fill("机器人")
+            row_old.get_by_label("开场白").fill("看我的")
+            row_old.get_by_role("button", name="保存", exact=True).click()
+
+            row_old.locator(".key-badge", has_text="lift").wait_for(timeout=5000)
+            old_edited = _wait_action_state(
+                base_url,
+                old_id,
+                lambda a: a["key"] == "lift" and a.get("invocation") is not None,
+            )
+            assert old_edited["invocation"] == {
+                "phrases": ["举起来", "抬起来"],
+                "objects": ["机器人"],
+                "start": "看我的",
+            }
+
+            # Phrase conflict shows backend reason inline and does not prompt take_over
+            row_old.locator(".rec-row__more").click()
+            row_old.get_by_role("menuitem", name="设置触发 Key").click()
+            row_old.get_by_label("口令").fill(" 跳 个 舞！ ")
+            row_old.get_by_role("button", name="保存", exact=True).click()
+
+            error_box = row_old.locator(".rec-row__form-error")
+            error_box.wait_for(timeout=5000)
+            assert "新舞蹈" in error_box.inner_text()
+            assert page.get_by_role("alertdialog").count() == 0
+            old_after_conflict = _actions_by_id(base_url)[old_id]
+            assert old_after_conflict["invocation"]["phrases"] == ["举起来", "抬起来"]
+            assert page_errors == []
+        finally:
+            ctx.close()
+
+
+def _http_json(base_url: str, method: str, path: str, payload: dict | None = None) -> dict:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=3) as resp:
+        return json.load(resp)
+
+
+def test_e2e_setup_form_keeps_draft_across_refresh(browser, tmp_path: Path) -> None:
+    """Background action-list refresh must not close/overwrite an open setup form."""
+    cfg = _make_e2e_cfg(tmp_path)
+    draft_id = _seed_action(cfg.recordings_dir, "草稿动作", duration_s=0.35)
+    trigger_id = _seed_action(cfg.recordings_dir, "刷新触发", duration_s=0.6)
+    lib = ActionLibrary(cfg.recordings_dir)
+    lib.update(
+        draft_id,
+        key="draft",
+        invocation={"phrases": ["旧口令"], "objects": ["旧对象"], "start": "旧开场"},
+    )
+    assert trigger_id
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+            row_a = page.locator(".rec-row", has_text="草稿动作")
+            row_b = page.locator(".rec-row", has_text="刷新触发")
+            row_a.wait_for(timeout=5000)
+            row_b.wait_for(timeout=5000)
+
+            row_a.locator(".rec-row__more").click()
+            row_a.get_by_role("menuitem", name="设置触发 Key").click()
+            row_a.get_by_label("触发 Key").fill("typed-key")
+            row_a.get_by_label("口令").fill("草稿口令\n第二句")
+            row_a.get_by_label("对象词").fill("草稿对象")
+            row_a.get_by_label("开场白").fill("草稿开场")
+
+            # Server-side data changes; then trigger an in-app action-list refresh
+            # by renaming another action (stays in standby, same mounted row).
+            updated = _http_json(
+                base_url,
+                "PATCH",
+                f"/api/actions/{draft_id}",
+                {
+                    "key": "server-key",
+                    "invocation": {
+                        "phrases": ["服务端口令"],
+                        "objects": ["服务端对象"],
+                        "start": "服务端开场",
+                    },
+                },
+            )
+            assert updated["key"] == "server-key"
+            row_b.locator(".rec-row__more").click()
+            row_b.get_by_role("menuitem", name="重命名动作").click()
+            name_input = page.get_by_label("动作名称")
+            name_input.fill("刷新触发改名")
+            name_input.press("Enter")
+            page.locator(".rec-row", has_text="刷新触发改名").wait_for(timeout=5000)
+            row_a.locator(".key-badge", has_text="server-key").wait_for(timeout=5000)
+
+            # Form stays open and typed drafts are untouched
+            key_input = row_a.get_by_label("触发 Key")
+            key_input.wait_for(timeout=3000)
+            assert key_input.input_value() == "typed-key"
+            assert row_a.get_by_label("口令").input_value() == "草稿口令\n第二句"
+            assert row_a.get_by_label("对象词").input_value() == "草稿对象"
+            assert row_a.get_by_label("开场白").input_value() == "草稿开场"
+
+            # Cancel discards drafts; reopening shows latest server data
+            row_a.get_by_role("button", name="取消", exact=True).click()
+            key_input.wait_for(state="detached", timeout=3000)
+            row_a.locator(".rec-row__more").click()
+            row_a.get_by_role("menuitem", name="设置触发 Key").click()
+            assert row_a.get_by_label("触发 Key").input_value() == "server-key"
+            assert row_a.get_by_label("口令").input_value() == "服务端口令"
+            assert row_a.get_by_label("对象词").input_value() == "服务端对象"
+            assert row_a.get_by_label("开场白").input_value() == "服务端开场"
+
+            # Save success also leaves the form showing the latest saved values
+            row_a.get_by_label("触发 Key").fill("saved-key")
+            row_a.get_by_label("开场白").fill("已保存开场")
+            row_a.get_by_role("button", name="保存", exact=True).click()
+            row_a.locator(".key-badge", has_text="saved-key").wait_for(timeout=5000)
+            row_a.get_by_label("触发 Key").wait_for(state="detached", timeout=3000)
+            saved = _wait_action_state(
+                base_url,
+                draft_id,
+                lambda a: a["key"] == "saved-key"
+                and a.get("invocation", {}).get("start") == "已保存开场",
+            )
+            assert saved["invocation"]["phrases"] == ["服务端口令"]
+            row_a.locator(".rec-row__more").click()
+            row_a.get_by_role("menuitem", name="设置触发 Key").click()
+            assert row_a.get_by_label("触发 Key").input_value() == "saved-key"
+            assert row_a.get_by_label("开场白").input_value() == "已保存开场"
+            assert page_errors == []
+        finally:
+            ctx.close()
+
+
+def test_e2e_bilingual_switch_login_console_and_persistence(browser, tmp_path: Path) -> None:
+    """Verify zh/en switching on login screen and main console, localStorage persistence, and switch-back."""
+    admin_tok = "e2e-bilingual-admin-999"
+    trigger_tok = "e2e-bilingual-trigger-888"
+    cfg = _make_e2e_cfg(
+        tmp_path,
+        admin_token=admin_tok,
+        trigger_token=trigger_tok,
+        require_auth=True,
+    )
+    _seed_action(cfg.recordings_dir, "挥手致意", duration_s=0.4)
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            # Default language is zh on login overlay
+            page.get_by_text("需要管理员登录", exact=True).wait_for(timeout=5000)
+            assert page.evaluate("document.documentElement.lang") == "zh-CN"
+            assert page.title() == "rebot-teleop-interact"
+
+            # Switch to EN right on the login page before signing in
+            page.locator(".login-form .lang-toggle").get_by_role(
+                "button", name="EN", exact=True
+            ).click()
+            page.get_by_text("Admin Sign-In Required", exact=True).wait_for(timeout=3000)
+            assert page.evaluate("document.documentElement.lang") == "en"
+            assert page.evaluate("localStorage.getItem('rebot_lang')") == "en"
+            assert "Arm Control Console" in page.title()
+
+            # Invalid token shows localized English error
+            page.get_by_label("Admin token").fill("bad-token")
+            page.get_by_role("button", name="Sign In", exact=True).click()
+            page.get_by_role("alert").filter(has_text="Invalid admin token").wait_for(timeout=5000)
+
+            # Sign in -> main console renders cleanly in English
+            page.get_by_label("Admin token").fill(admin_tok)
+            page.get_by_role("button", name="Sign In", exact=True).click()
+            page.get_by_text("Standby", exact=True).wait_for(timeout=5000)
+            page.get_by_text("Control Mode", exact=True).wait_for(timeout=3000)
+            page.get_by_role("button", name="Device & Settings").wait_for(timeout=3000)
+            page.get_by_role("button", name="Sign Out", exact=True).wait_for(timeout=3000)
+
+            # Verify showroom trigger key / voice phrases form in English
+            row = page.locator(".rec-row", has_text="挥手致意")
+            row.locator(".rec-row__more").click()
+            row.get_by_role("menuitem", name="Set Trigger Key").click()
+            row.get_by_label("Trigger Key").wait_for(timeout=3000)
+            row.get_by_label("Voice Phrases").wait_for(timeout=3000)
+            row.locator(".rec-row__advanced-summary").click()
+            row.get_by_label("Target Objects").wait_for(timeout=3000)
+            row.get_by_label("Opening Line").wait_for(timeout=3000)
+            row.get_by_role("button", name="Cancel", exact=True).click()
+
+            # Verify Device Drawer in English (3 tabs)
+            page.get_by_role("button", name="Device & Settings").click()
+            drawer = page.get_by_role("dialog", name="Device Controls & Settings")
+            drawer.wait_for(timeout=3000)
+            drawer.get_by_role("tab", name="Device", exact=True).wait_for(timeout=3000)
+            drawer.get_by_role("tab", name="External API", exact=True).wait_for(timeout=3000)
+            drawer.get_by_role("tab", name="System", exact=True).wait_for(timeout=3000)
+            drawer.get_by_text("Arm Maintenance", exact=True).wait_for(timeout=3000)
+            drawer.get_by_text("Safety Policy", exact=True).wait_for(timeout=3000)
+            drawer.get_by_role("button", name="Close drawer").click()
+
+            # Reload preserves EN from localStorage
+            page.reload(wait_until="networkidle")
+            page.get_by_text("Standby", exact=True).wait_for(timeout=5000)
+            assert page.evaluate("document.documentElement.lang") == "en"
+            assert page.evaluate("localStorage.getItem('rebot_lang')") == "en"
+
+            # Switch back to Chinese in top bar -> immediate switch and persists on reload
+            page.locator(".cmd-header .lang-toggle").get_by_role(
+                "button", name="中", exact=True
+            ).click()
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=3000)
+            assert page.evaluate("document.documentElement.lang") == "zh-CN"
+            assert page.title() == "rebot-teleop-interact"
+            assert page.evaluate("localStorage.getItem('rebot_lang')") == "zh"
+
+            page.reload(wait_until="networkidle")
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+            assert page.evaluate("document.documentElement.lang") == "zh-CN"
+            assert page_errors == []
+        finally:
+            ctx.close()
+
+
+def test_e2e_keyframe_editor_slave_only_author_save_and_play(browser, tmp_path: Path) -> None:
+    """Beta Web Keyframe Editor: hidden by default, enabled via confirmed drawer toggle,
+    runs in follower-only mode (master=False), jogs/moves, captures >=2 keyframes, saves, and plays."""
+    cfg = _make_e2e_cfg(
+        tmp_path,
+        mock_slave=True,
+        mock_master=False,
+        keyframe_max_vel_rad_s=0.45,
+    )
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=5000)
+            page.get_by_text("纯从臂就绪", exact=True).wait_for(timeout=5000)
+
+            # Default OFF: main stage must NOT show Keyframe Editor button
+            assert page.get_by_role("button", name="关键帧编排").count() == 0
+
+            # Open Device Drawer -> switch to System tab -> enable Experimental (Beta) switch with safety confirmation
+            page.get_by_role("button", name="设备与设置").click()
+            drawer = page.get_by_role("dialog", name="设备控制与设置")
+            drawer.wait_for(timeout=3000)
+            drawer.get_by_role("tab", name="系统与安全", exact=True).click()
+            drawer.get_by_role("switch", name="网页关键帧编排").click()
+
+            confirm_dlg = page.get_by_role("alertdialog")
+            confirm_dlg.wait_for(timeout=3000)
+            confirm_dlg.get_by_role("button", name="确认安全并开启").click()
+            drawer.get_by_role("button", name="关闭抽屉").click()
+
+            # Entry button appears and is enabled in follower-only mode (master=False)
+            kf_entry = page.locator(".cta-btn--beta")
+            kf_entry.wait_for(timeout=5000)
+            assert kf_entry.is_enabled()
+            kf_entry.click()
+
+            # Inside Keyframe Editor
+            page.locator(".kf-editor").wait_for(timeout=5000)
+
+            # Jog J1 +10° -> sends /api/arm/pose and settles back to standby
+            j1_row = page.locator('.kf-axis-row[data-joint="joint1"]')
+            j1_row.get_by_role("button", name="+10°", exact=True).click()
+            # Wait for J1 measured angle readout to reflect ~10°
+            page.locator(".joint-bar", has_text="J1").locator(".joint-bar__value", has_text="10.0°").wait_for(
+                timeout=6000
+            )
+
+            # Capture keyframe #1 (current pose at J1=10°)
+            page.get_by_role("button", name="记录当前姿态", exact=True).click()
+            page.locator(".kf-frame-card").first.wait_for(timeout=3000)
+
+            # Save disabled with only 1 keyframe
+            save_btn = page.get_by_role("button", name="保存为动作", exact=True)
+            assert save_btn.is_disabled()
+
+            # Jog J1 +10° again (to ~20°) and capture keyframe #2
+            j1_row.get_by_role("button", name="+10°", exact=True).click()
+            page.locator(".joint-bar", has_text="J1").locator(".joint-bar__value", has_text="20.0°").wait_for(
+                timeout=6000
+            )
+            page.get_by_role("button", name="记录当前姿态", exact=True).click()
+            assert page.locator(".kf-frame-card").count() == 2
+
+            # Give action a name and save
+            page.get_by_label("关键帧动作名称").fill("纯从臂关键帧测试")
+            assert save_btn.is_enabled()
+            save_btn.click()
+
+            # Returns to action library with review banner and plays back smoothly
+            review = page.locator(".review-banner")
+            review.wait_for(timeout=5000)
+            assert "纯从臂关键帧测试" in review.inner_text()
+            review.get_by_role("button", name="立即试播").click()
+
+            page.locator(".mode-indicator__title", has_text="执行中").wait_for(timeout=5000)
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=8000)
+            assert page_errors == []
+        finally:
+            ctx.close()
+
+
+def test_e2e_first_run_password_setup_and_external_api_panel(browser, tmp_path: Path) -> None:
+    """First-run browser password setup -> logout -> password sign-in -> generate trigger key & observe live external heartbeat."""
+    cfg = _make_e2e_cfg(
+        tmp_path,
+        require_auth=True,
+        admin_token=None,
+        trigger_token=None,
+        mock_slave=True,
+        mock_master=False,
+    )
+    aid = _seed_action(cfg.recordings_dir, "欢迎挥手", duration_s=0.35)
+    ActionLibrary(cfg.recordings_dir).update(aid, key="wave")
+
+    with _live_server(cfg) as base_url:
+        ctx, page, page_errors = _open_page(browser, base_url)
+        try:
+            # 1. First-run setup overlay appears
+            page.get_by_text("首次使用 · 设置管理员密码", exact=True).wait_for(timeout=5000)
+            page.get_by_label("新管理员密码").fill("ShowroomPass2026")
+            page.get_by_label("确认管理员密码").fill("ShowroomPass2026")
+            page.get_by_role("button", name="设置密码并进入", exact=True).click()
+
+            # Automatically enters console
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=6000)
+
+            # 2. Sign out -> password login screen -> sign back in with password
+            page.get_by_role("button", name="退出", exact=True).click()
+            page.get_by_text("管理员登录", exact=True).wait_for(timeout=5000)
+            page.get_by_label("管理员密码").fill("ShowroomPass2026")
+            page.get_by_role("button", name="登录", exact=True).click()
+            page.get_by_text("待机就绪", exact=True).wait_for(timeout=6000)
+
+            # 3. Open DeviceDrawer -> verify Security (System tab) & External Trigger API (External tab)
+            page.get_by_role("button", name="设备与设置").click()
+            drawer = page.get_by_role("dialog", name="设备控制与设置")
+            drawer.wait_for(timeout=3000)
+
+            drawer.get_by_role("tab", name="系统与安全", exact=True).click()
+            sec_section = drawer.locator('section[data-section="security"]')
+            sec_section.get_by_text("密码保护", exact=True).wait_for(timeout=3000)
+            sec_section.get_by_text("python -m backend.auth_cli reset").wait_for(timeout=3000)
+            drawer.locator('section[data-section="session"]').get_by_role(
+                "button", name="退出登录", exact=True
+            ).wait_for(timeout=3000)
+
+            drawer.get_by_role("tab", name="外部接入", exact=True).click()
+            ext_section = drawer.locator('section[data-section="external-api"]')
+            ext_section.get_by_role("button", name="生成外部接入码", exact=True).click()
+            key_el = ext_section.locator(".drawer-secret-card__key")
+            key_el.wait_for(timeout=5000)
+            trigger_key = key_el.inner_text().strip()
+            assert trigger_key.startswith("rbt_")
+
+            # 4. Call /api/catalog and /api/trigger from an external HTTP client using the generated key
+            req_cat = urllib.request.Request(
+                f"{base_url}/api/catalog",
+                headers={"Authorization": f"Bearer {trigger_key}"},
+            )
+            with urllib.request.urlopen(req_cat, timeout=5.0) as resp:
+                assert resp.status == 200
+
+            req_trig = urllib.request.Request(
+                f"{base_url}/api/trigger",
+                data=json.dumps({"action": "wave", "request_id": "e2e-ext-1"}).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {trigger_key}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req_trig, timeout=5.0) as resp:
+                assert resp.status == 202
+
+            # 5. Live external activity updates inside DeviceDrawer via /ws
+            ext_section.locator(".drawer-activity").get_by_text("同步目录").wait_for(timeout=5000)
+            ext_section.locator(".drawer-activity").get_by_text("wave (202)").wait_for(timeout=5000)
+
+            # 5b. Top-bar external live indicator turns green and jumps straight to External tab
+            drawer.get_by_role("button", name="关闭抽屉").click()
+            ext_live_btn = page.locator(".ext-live-btn.is-live")
+            ext_live_btn.get_by_text("外部在线", exact=True).wait_for(timeout=5000)
+            ext_live_btn.click()
+            drawer.wait_for(timeout=3000)
+            assert (
+                drawer.get_by_role("tab", name="外部接入", exact=True).get_attribute("aria-selected")
+                == "true"
+            )
+
+            # 6. Revoke trigger key via UI
+            ext_section = drawer.locator('section[data-section="external-api"]')
+            ext_section.get_by_role("button", name="撤销接入码", exact=True).click()
+            page.get_by_role("alertdialog").get_by_role("button", name="确认撤销", exact=True).click()
+            ext_section.get_by_text("未配置密钥", exact=True).wait_for(timeout=5000)
             assert page_errors == []
         finally:
             ctx.close()

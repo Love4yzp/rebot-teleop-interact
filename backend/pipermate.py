@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import logging
 import math
+import numbers
 import time
 from typing import Optional
 
+import numpy as np
 import serial
 from fashionstar_uart_sdk.uart_pocket_handler import PortHandler as StaraiPortHandler
 
@@ -64,6 +66,18 @@ def unwrap_angle_deg(value: float, min_deg: float, max_deg: float) -> float:
     return value - round((value - center) / 360.0) * 360.0
 
 
+def is_finite_real(value: object) -> bool:
+    """Return True for finite real numbers (including numpy float/int), excluding bool/NaN/inf."""
+    if isinstance(value, (bool, np.bool_)):
+        return False
+    if not isinstance(value, (numbers.Real, np.floating, np.integer)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def clamp_joint_states_rad(js: dict[str, float]) -> dict[str, float]:
     """Clamp finite follower joint-state values (radians) into hard software limits.
 
@@ -72,7 +86,7 @@ def clamp_joint_states_rad(js: dict[str, float]) -> dict[str, float]:
     """
     out: dict[str, float] = {}
     for k, v in js.items():
-        if not isinstance(v, (int, float)) or not math.isfinite(v):
+        if not is_finite_real(v):
             continue
         lim = JOINT_RAD_LIMITS.get(k)
         if lim is not None:
@@ -122,8 +136,8 @@ def probe_master_port(
         monitor = handler.sync_read["Monitor"]({"probe": servo_id})
         item = monitor.get("probe") if isinstance(monitor, dict) else None
         pos = getattr(item, "current_position", None) if item is not None else None
-        if isinstance(pos, (int, float)) and math.isfinite(pos):
-            log.info("Master probe succeeded on %s (servo %d = %.2f deg)", port, servo_id, pos)
+        if is_finite_real(pos):
+            log.info("Master probe succeeded on %s (servo %d = %.2f deg)", port, servo_id, float(pos))
             return True
         log.debug("Master probe on %s returned no valid position: %r", port, item)
         return False
@@ -236,7 +250,7 @@ class PiPER_MateAgilex:
             servo_id = servos_id[joint_name]
             item = monitor_data.get(joint_name)
             pos = getattr(item, "current_position", None) if item is not None else None
-            if not isinstance(pos, (int, float)) or not math.isfinite(pos):
+            if not is_finite_real(pos):
                 raise serial.SerialException(
                     f"Servo {joint_name} (id={servo_id}) did not respond"
                 )

@@ -15,7 +15,7 @@ export interface WsState {
   modeStartTs: number | null;
 }
 
-export function useWs(): WsState {
+export function useWs(enabled = true): WsState {
   const [connected, setConnected] = useState(false);
   const [snapshot, setSnapshot] = useState<StateSnapshot | null>(null);
   const [modeStartTs, setModeStartTs] = useState<number | null>(null);
@@ -23,6 +23,10 @@ export function useWs(): WsState {
   const retryRef = useRef(0);
 
   useEffect(() => {
+    if (!enabled) {
+      setConnected(false);
+      return;
+    }
     let socket: WebSocket | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
@@ -66,7 +70,7 @@ export function useWs(): WsState {
       if (timer) clearTimeout(timer);
       socket?.close();
     };
-  }, []);
+  }, [enabled]);
 
   return { connected, snapshot, modeStartTs };
 }

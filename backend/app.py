@@ -8,36 +8,61 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .auth import (
+    AuthConfig,
+    AuthError,
+    AuthMiddleware,
+    authenticate_scope,
+    build_clear_cookie_header,
+    build_set_cookie_header,
+)
 from .config import Config
-from .controller import Controller, ControllerError
+from .controller import Controller, ControllerError, TriggerError
 from .external_modes import ExternalModeError, ExternalModeManager
+from .keyframes import KeyframeValidationError, compile_keyframes_to_frames
 from .models import (
     ActionMeta,
     ActionPatch,
+    AuthChangePasswordRequest,
+    AuthLoginRequest,
+    AuthSetupRequest,
+    AuthStatusResponse,
+    CatalogResponse,
+    CreateFromKeyframesRequest,
     ExternalModeActionResponse,
     ExternalModeStatus,
     ExternalModeStopRequest,
     HardwareClaimRequest,
     HealthResponse,
     MockHardwarePatch,
+    MovePoseRequest,
     PlayQueueRequest,
     PlayRequest,
     RecordStartRequest,
+    RunStatusResponse,
     SafetyRequest,
     SettingsPatch,
     SettingsState,
     StateSnapshot,
+    TriggerKeyCreateResponse,
+    TriggerRequest,
+    TriggerResponse,
+    format_validation_error,
 )
-from .storage import ActionLibrary
+from .storage import ActionLibrary, ActionLibraryError
 
 log = logging.getLogger(__name__)
 
@@ -88,6 +113,18 @@ class SnapshotHub:
 
 def build_app(cfg: Config | None = None) -> FastAPI:
     cfg = cfg or Config.from_env()
+    auth_cfg = AuthConfig.from_config(cfg)
+    if auth_cfg.auth_mode == "open":
+        log.warning(
+            "!!! AUTH DISABLED (auth_mode=open): REBOT_ADMIN_TOKEN, "
+            "REBOT_TRIGGER_TOKEN, and recordings/auth.json admin password are unset. "
+            "Do NOT expose to untrusted networks."
+        )
+    elif auth_cfg.auth_mode == "setup_required":
+        log.info(
+            "AUTH SETUP REQUIRED: REBOT_REQUIRE_AUTH=1 with no admin credential yet. "
+            "Open the web UI to set an admin password (or run: python -m backend.auth_cli set-password)."
+        )
     library = ActionLibrary(cfg.recordings_dir)
     library.migrate_legacy_slots()
     controller = Controller(cfg, library)
@@ -112,19 +149,233 @@ def build_app(cfg: Config | None = None) -> FastAPI:
                 "external_modes": external_modes,
                 "hub": hub,
                 "cfg": cfg,
+                "auth_cfg": auth_cfg,
             }
         finally:
             controller.request_shutdown()
-            thread.join(timeout=5.0)
+            thread.join(timeout=25.0)
 
     app = FastAPI(title="rebot-teleop-interact", version="0.5.0", lifespan=lifespan)
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error_handler(request: Request, exc: RequestValidationError):
+        if request.url.path == "/api/trigger":
+            return JSONResponse(
+                status_code=422,
+                content={"code": "INVALID_REQUEST", "message": "触发请求参数无效"},
+            )
+        if request.method == "PATCH" and re.fullmatch(r"/api/actions/[^/]+", request.url.path):
+            message = format_validation_error(exc.errors())
+            if any("invocation" in str(err.get("loc", ())) for err in exc.errors()):
+                return JSONResponse(
+                    status_code=422,
+                    content={"code": "INVALID_INVOCATION", "message": message},
+                )
+            return JSONResponse(
+                status_code=422,
+                content={"code": "INVALID_REQUEST", "message": message},
+            )
+        if request.url.path in ("/api/arm/pose", "/api/actions/from-keyframes"):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "code": "INVALID_REQUEST",
+                    "message": format_validation_error(exc.errors()),
+                },
+            )
+        if request.url.path in ("/api/auth/setup", "/api/auth/password"):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "code": "INVALID_PASSWORD",
+                    "message": format_validation_error(exc.errors()),
+                },
+            )
+        return await request_validation_exception_handler(request, exc)
+
+    if auth_cfg.allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=sorted(auth_cfg.allowed_origins),
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    def _client_ip(request: Request) -> str | None:
+        return request.client.host if request.client else None
+
+    # ----------------------------------------------------------------------
+    # Auth routes
+    # ----------------------------------------------------------------------
+
+    @app.get("/api/auth/status", response_model=AuthStatusResponse)
+    async def auth_status(request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        role, _source = authenticate_scope(request.scope, auth_cfg)
+        return AuthStatusResponse(**auth_cfg.status_dict(authenticated=(role == "admin")))
+
+    @app.post("/api/auth/setup", response_model=AuthStatusResponse)
+    async def auth_setup(request: Request, body: AuthSetupRequest):
+        try:
+            status_dict, cookie_val = await run_in_threadpool(
+                auth_cfg.setup_password, body.password
+            )
+        except AuthError as e:
+            return JSONResponse(
+                status_code=e.status_code,
+                content={"code": e.code, "message": e.message},
+                headers={"Cache-Control": "no-store"},
+            )
+        secure = request.url.scheme == "https"
+        resp = JSONResponse(status_code=200, content=status_dict)
+        resp.headers["Set-Cookie"] = build_set_cookie_header(
+            cookie_val, auth_cfg.cookie_ttl_s, secure=secure
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/auth/login", response_model=AuthStatusResponse)
+    async def auth_login(request: Request, body: AuthLoginRequest):
+        client_ip = _client_ip(request) or "unknown"
+        allowed, retry_after = auth_cfg.rate_limiter.check(client_ip)
+        if not allowed:
+            return JSONResponse(
+                status_code=429,
+                content={"code": "RATE_LIMITED", "message": "登录尝试过于频繁，请稍后再试"},
+                headers={
+                    "Retry-After": str(retry_after),
+                    "Cache-Control": "no-store",
+                },
+            )
+
+        secret = body.password if body.password is not None else body.token
+        mode = auth_cfg.auth_mode
+        ok = (
+            bool(secret)
+            and mode in ("password", "token")
+            and await run_in_threadpool(auth_cfg.verify_admin_credential, secret)
+        )
+        if not ok:
+            auth_cfg.rate_limiter.record_failure(client_ip)
+            msg = "管理员密码无效" if mode == "password" else "管理员令牌无效"
+            return JSONResponse(
+                status_code=401,
+                content={"code": "UNAUTHORIZED", "message": msg},
+                headers={"Cache-Control": "no-store"},
+            )
+
+        auth_cfg.rate_limiter.clear(client_ip)
+        cookie_val = auth_cfg.mint_cookie()
+        secure = request.url.scheme == "https"
+        resp = JSONResponse(
+            status_code=200,
+            content=auth_cfg.status_dict(authenticated=True),
+        )
+        resp.headers["Set-Cookie"] = build_set_cookie_header(
+            cookie_val, auth_cfg.cookie_ttl_s, secure=secure
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/auth/logout")
+    async def auth_logout(request: Request):
+        secure = request.url.scheme == "https"
+        resp = JSONResponse(status_code=200, content={"ok": True})
+        resp.headers["Set-Cookie"] = build_clear_cookie_header(secure=secure)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/auth/password", response_model=AuthStatusResponse)
+    async def auth_change_password(request: Request, body: AuthChangePasswordRequest):
+        try:
+            status_dict, cookie_val = await run_in_threadpool(
+                auth_cfg.change_password,
+                body.current_password,
+                body.new_password,
+            )
+        except AuthError as e:
+            return JSONResponse(
+                status_code=e.status_code,
+                content={"code": e.code, "message": e.message},
+                headers={"Cache-Control": "no-store"},
+            )
+        secure = request.url.scheme == "https"
+        resp = JSONResponse(status_code=200, content=status_dict)
+        resp.headers["Set-Cookie"] = build_set_cookie_header(
+            cookie_val, auth_cfg.cookie_ttl_s, secure=secure
+        )
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/auth/trigger-key", response_model=TriggerKeyCreateResponse)
+    async def auth_create_trigger_key(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        key, prefix = await run_in_threadpool(auth_cfg.create_trigger_key)
+        return TriggerKeyCreateResponse(
+            key=key,
+            prefix=prefix,
+            trigger_key_configured=True,
+            trigger_key_prefix=prefix,
+        )
+
+    @app.delete("/api/auth/trigger-key", response_model=AuthStatusResponse)
+    async def auth_revoke_trigger_key(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        status_dict = await run_in_threadpool(auth_cfg.revoke_trigger_key)
+        return AuthStatusResponse(**status_dict)
+
+    # ----------------------------------------------------------------------
+    # Showroom trigger & run status routes (trigger token allowed)
+    # ----------------------------------------------------------------------
+
+    @app.post("/api/trigger", status_code=202, response_model=TriggerResponse)
+    async def trigger(request: Request, req: TriggerRequest):
+        client_ip = _client_ip(request)
+        try:
+            run, deduplicated = await run_in_threadpool(
+                controller.trigger_action, req.action, req.request_id
+            )
+        except TriggerError as e:
+            controller.record_external_trigger(client_ip, req.action, e.status_code)
+            return JSONResponse(
+                status_code=e.status_code,
+                content={"code": e.code, "message": e.message},
+            )
+        controller.record_external_trigger(client_ip, req.action, 202)
+        return TriggerResponse(
+            run_id=run["run_id"],
+            status=run["status"],
+            expected_duration_s=run["expected_duration_s"],
+            deduplicated=deduplicated,
+        )
+
+    @app.get("/api/runs/{run_id}", response_model=RunStatusResponse)
+    async def get_run(run_id: str):
+        run = controller.get_run(run_id)
+        if run is None:
+            return JSONResponse(
+                status_code=404,
+                content={"code": "UNKNOWN_RUN", "message": f"未找到运行记录: {run_id}"},
+            )
+        return RunStatusResponse(**run)
+
+    @app.get("/api/catalog", response_model=CatalogResponse)
+    async def get_catalog(request: Request, response: Response):
+        controller.record_external_catalog_sync(_client_ip(request))
+        payload = await run_in_threadpool(library.catalog)
+        revision = payload["revision"]
+        etag = f'"{revision}"'
+        if_none_match = request.headers.get("if-none-match")
+        if if_none_match:
+            for token in if_none_match.split(","):
+                candidate = token.strip()
+                if candidate.startswith("W/"):
+                    candidate = candidate[2:].strip()
+                if candidate == "*" or candidate == etag:
+                    return Response(status_code=304, headers={"ETag": etag})
+        response.headers["ETag"] = etag
+        return payload
 
     # ----------------------------------------------------------------------
     # REST routes
@@ -194,7 +445,8 @@ def build_app(cfg: Config | None = None) -> FastAPI:
         return StateSnapshot(**controller.snapshot())
 
     @app.post("/api/actions/stop", response_model=StateSnapshot)
-    async def stop_play():
+    async def stop_play(request: Request):
+        controller.record_external_stop(_client_ip(request))
         controller.stop_playback()
         return StateSnapshot(**controller.snapshot())
 
@@ -217,10 +469,78 @@ def build_app(cfg: Config | None = None) -> FastAPI:
     @app.post("/api/arm/home-disable", response_model=StateSnapshot)
     async def home_disable():
         try:
-            controller.home_and_disable()
+            await run_in_threadpool(controller.home_and_disable)
         except ControllerError as e:
             raise HTTPException(status_code=409, detail=str(e))
         return StateSnapshot(**controller.snapshot())
+
+    def _check_keyframe_editor_enabled() -> JSONResponse | None:
+        if cfg.disable_keyframe_editor:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "code": "KEYFRAME_EDITOR_DISABLED",
+                    "message": "网页关键帧编排已被服务端环境变量 (REBOT_DISABLE_KEYFRAME_EDITOR) 锁定禁用",
+                },
+            )
+        cur_settings = library.get_settings(
+            default_delay_s=cfg.auto_play_delay_s,
+            keyframe_editor_locked=False,
+        )
+        if not cur_settings.keyframe_editor_enabled:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "code": "KEYFRAME_EDITOR_DISABLED",
+                    "message": "网页关键帧编排未开启，请先在「设备与设置」中开启实验功能开关",
+                },
+            )
+        return None
+
+    @app.post("/api/arm/pose", response_model=StateSnapshot)
+    async def move_arm_pose(req: MovePoseRequest):
+        denied = _check_keyframe_editor_enabled()
+        if denied is not None:
+            return denied
+        try:
+            snap = await run_in_threadpool(
+                controller.move_to_pose,
+                req.joint_states,
+                req.max_vel_rad_s,
+            )
+        except KeyframeValidationError as e:
+            return JSONResponse(
+                status_code=422,
+                content={"code": e.code, "message": e.message, **e.extra},
+            )
+        except ControllerError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        return StateSnapshot(**snap)
+
+    @app.post("/api/actions/from-keyframes", response_model=ActionMeta)
+    async def create_action_from_keyframes(req: CreateFromKeyframesRequest):
+        denied = _check_keyframe_editor_enabled()
+        if denied is not None:
+            return denied
+        try:
+            frames = compile_keyframes_to_frames(
+                req.keyframes,
+                update_rate_hz=cfg.update_rate_hz,
+                max_vel_rad_s=cfg.keyframe_max_vel_rad_s,
+            )
+        except KeyframeValidationError as e:
+            return JSONResponse(
+                status_code=422,
+                content={"code": e.code, "message": e.message, **e.extra},
+            )
+        clean_name = req.name.strip() if isinstance(req.name, str) and req.name.strip() else None
+        action = await run_in_threadpool(
+            library.create,
+            frames,
+            clean_name,
+            req.default_play_mode,
+        )
+        return ActionMeta(**action.meta_dict())
 
     @app.post("/api/pause", response_model=StateSnapshot)
     async def pause():
@@ -314,15 +634,30 @@ def build_app(cfg: Config | None = None) -> FastAPI:
 
     @app.get("/api/settings", response_model=SettingsState)
     async def get_settings():
-        return library.get_settings(default_delay_s=cfg.auto_play_delay_s)
+        return library.get_settings(
+            default_delay_s=cfg.auto_play_delay_s,
+            keyframe_editor_locked=cfg.disable_keyframe_editor,
+            keyframe_max_vel_rad_s=cfg.keyframe_max_vel_rad_s,
+        )
 
     @app.patch("/api/settings", response_model=SettingsState)
     async def patch_settings(req: SettingsPatch):
+        if cfg.disable_keyframe_editor and req.keyframe_editor_enabled is True:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "code": "KEYFRAME_EDITOR_LOCKED",
+                    "message": "网页关键帧编排已被服务端环境变量 (REBOT_DISABLE_KEYFRAME_EDITOR) 锁定，禁止启用",
+                },
+            )
         return await run_in_threadpool(
             library.update_settings,
             req.auto_play_enabled,
             req.auto_play_action_ids,
             req.auto_play_delay_s,
+            req.keyframe_editor_enabled,
+            cfg.disable_keyframe_editor,
+            cfg.keyframe_max_vel_rad_s,
         )
 
     @app.post("/api/mock/hardware", response_model=StateSnapshot)
@@ -358,9 +693,25 @@ def build_app(cfg: Config | None = None) -> FastAPI:
     async def patch_action(action_id: str, body: ActionPatch):
         if not library.exists(action_id):
             raise HTTPException(status_code=404, detail="Action not found")
-        action = await run_in_threadpool(
-            library.update, action_id, body.name, body.default_play_mode
-        )
+        kwargs: dict = {
+            "name": body.name,
+            "default_play_mode": body.default_play_mode,
+        }
+        if "key" in body.model_fields_set:
+            kwargs["key"] = body.key
+        if "invocation" in body.model_fields_set:
+            kwargs["invocation"] = (
+                body.invocation.model_dump() if body.invocation is not None else None
+            )
+        if "take_over" in body.model_fields_set:
+            kwargs["take_over"] = bool(body.take_over)
+        try:
+            action = await run_in_threadpool(library.update, action_id, **kwargs)
+        except ActionLibraryError as e:
+            return JSONResponse(
+                status_code=e.status_code,
+                content={"code": e.code, "message": e.message},
+            )
         return ActionMeta(**action.meta_dict())
 
     @app.delete("/api/actions/{action_id}")
@@ -403,6 +754,9 @@ def build_app(cfg: Config | None = None) -> FastAPI:
         app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="frontend")
     else:
         log.warning("Frontend dist not found at %s; serving API only", static_dir)
+
+    # Outermost ASGI auth middleware (must be added LAST so it wraps CORS & routes)
+    app.add_middleware(AuthMiddleware, auth_cfg=auth_cfg)
 
     return app
 

@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import type { ReactNode } from "react";
+import { useI18n } from "../i18n";
 import { AlertIcon } from "./Icons";
 
 export interface ConfirmOptions {
@@ -32,6 +33,7 @@ interface PendingConfirm {
 }
 
 export function ConfirmProvider({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const [pending, setPending] = useState<PendingConfirm | null>(null);
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -103,7 +105,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                 className="btn btn--ghost"
                 onClick={() => settle(false)}
               >
-                {pending.opts.cancelLabel ?? "取消"}
+                {pending.opts.cancelLabel ?? t("common.cancel")}
               </button>
               <button
                 ref={confirmBtnRef}
@@ -111,7 +113,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                 className={`btn ${pending.opts.danger ? "btn--danger" : "btn--primary"}`}
                 onClick={() => settle(true)}
               >
-                {pending.opts.confirmLabel ?? "确认"}
+                {pending.opts.confirmLabel ?? t("common.confirm")}
               </button>
             </div>
           </div>

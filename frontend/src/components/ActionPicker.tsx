@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { useI18n } from "../i18n";
 import type { ActionMeta, PlayMode, SettingsState } from "../types";
 import { LoopIcon, PlayIcon, XIcon } from "./Icons";
 import { fmtDur, RecordingRow } from "./RecordingRow";
@@ -30,6 +31,7 @@ export function ActionPicker({
   onChange,
   onToggleAutoPlay,
 }: Props) {
+  const { t } = useI18n();
   const toast = useToast();
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<Sort>("recent");
@@ -74,11 +76,17 @@ export function ActionPicker({
       );
       toast.push(
         "ok",
-        `平滑启动串联序列（${selectedActions.length} 个动作${mode === "loop" ? " · 循环" : ""}）`,
+        t("lib.queueStarted", {
+          count: selectedActions.length,
+          loopTag: mode === "loop" ? t("banner.loopTag") : "",
+        }),
       );
       onClose();
     } catch (e) {
-      toast.push("err", `串联执行失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.push(
+        "err",
+        t("lib.queueFailed", { err: e instanceof Error ? e.message : String(e) }),
+      );
     } finally {
       setBusy(false);
     }
@@ -91,15 +99,15 @@ export function ActionPicker({
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="全部动作库"
+        aria-label={t("picker.ariaLabel")}
       >
         <div className="picker__header">
-          <span className="picker__title">全部动作 · {actions.length}</span>
+          <span className="picker__title">{t("picker.title", { count: actions.length })}</span>
           <button
             type="button"
             className="picker__close"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t("common.close")}
           >
             <XIcon size={15} />
           </button>
@@ -108,7 +116,7 @@ export function ActionPicker({
         <div className="picker__toolbar">
           <input
             className="picker__search"
-            placeholder="按名称搜索动作..."
+            placeholder={t("picker.searchPlaceholder")}
             value={q}
             onChange={(e) => setQ(e.target.value)}
             autoFocus
@@ -121,7 +129,11 @@ export function ActionPicker({
                 className={`picker__sort-btn${sort === s ? " is-active" : ""}`}
                 onClick={() => setSort(s)}
               >
-                {s === "recent" ? "最近" : s === "name" ? "名称" : "时长"}
+                {s === "recent"
+                  ? t("picker.sortRecent")
+                  : s === "name"
+                    ? t("picker.sortName")
+                    : t("picker.sortDuration")}
               </button>
             ))}
           </div>
@@ -141,7 +153,9 @@ export function ActionPicker({
                   )}
                 </span>
               ))}
-              <span className="queue-bar__dur">共 {fmtDur(totalDur)}</span>
+              <span className="queue-bar__dur">
+                {t("lib.totalDur", { dur: fmtDur(totalDur) })}
+              </span>
             </div>
             <div className="queue-bar__actions">
               <button
@@ -149,7 +163,7 @@ export function ActionPicker({
                 className="rec-row__btn rec-row__btn--ghost"
                 onClick={onClearSelection}
               >
-                清空
+                {t("lib.clearSelection")}
               </button>
               <button
                 type="button"
@@ -158,7 +172,7 @@ export function ActionPicker({
                 onClick={() => void handlePlayQueue("loop")}
               >
                 <LoopIcon size={12} />
-                <span>串联循环</span>
+                <span>{t("lib.loopQueue")}</span>
               </button>
               <button
                 type="button"
@@ -167,7 +181,7 @@ export function ActionPicker({
                 onClick={() => void handlePlayQueue("once")}
               >
                 <PlayIcon size={11} />
-                <span>串联执行</span>
+                <span>{t("lib.playQueue")}</span>
               </button>
             </div>
           </div>
@@ -176,7 +190,7 @@ export function ActionPicker({
         <div className="picker__list">
           {visible.length === 0 ? (
             <div className="picker__empty">
-              {q.trim() ? `没有匹配「${q}」的动作` : "动作库为空"}
+              {q.trim() ? t("lib.noMatch", { query: q }) : t("picker.empty")}
             </div>
           ) : (
             visible.map((a) => {

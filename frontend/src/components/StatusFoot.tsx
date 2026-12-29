@@ -1,3 +1,4 @@
+import { useI18n } from "../i18n";
 import type { StateSnapshot } from "../types";
 import { AlertIcon, ShieldIcon } from "./Icons";
 
@@ -5,42 +6,33 @@ interface Props {
   connected: boolean;
   snapshot: StateSnapshot | null;
   onOpenDrawer: () => void;
+  onLogout?: () => void;
 }
 
-export function StatusFoot({ connected, snapshot, onOpenDrawer }: Props) {
+export function StatusFoot({ connected, snapshot, onOpenDrawer, onLogout }: Props) {
+  const { t } = useI18n();
   const wsClass = connected ? "foot-bar__dot--ok" : "foot-bar__dot--warn";
   const slaveOn = snapshot?.slave_connected ?? false;
   const masterOn = snapshot?.master_connected ?? false;
   const safety = snapshot?.safety_enabled ?? true;
+  const slaveTip = slaveOn
+    ? t("banner.slaveConnected", { port: snapshot?.slave_port ?? "OK" })
+    : t("banner.slaveDisconnected");
+  const masterTip = masterOn
+    ? t("banner.masterConnected", { port: snapshot?.master_port ?? "OK" })
+    : t("banner.masterDisconnected");
+  const portTooltip = `${slaveTip} · ${masterTip}`;
 
   return (
     <footer className={`foot-bar${!safety ? " foot-bar--unsafe" : ""}`}>
       <div className="foot-bar__telemetry">
-        <span className="foot-bar__item">
+        <span className="foot-bar__item" title={portTooltip}>
           <span className={`foot-bar__dot ${wsClass}`} />
-          <span>{connected ? "WS" : "重连中"}</span>
-        </span>
-        <span
-          className="foot-bar__item foot-bar__port"
-          title={snapshot?.slave_port ?? "从臂未连接"}
-        >
-          <span
-            className={`foot-bar__dot ${slaveOn ? "foot-bar__dot--ok" : "foot-bar__dot--off"}`}
-          />
-          <span>从 {slaveOn ? (snapshot?.slave_port ?? "OK") : "离线"}</span>
-        </span>
-        <span
-          className="foot-bar__item foot-bar__port foot-bar__hide-sm"
-          title={snapshot?.master_port ?? "主臂未连接"}
-        >
-          <span
-            className={`foot-bar__dot ${masterOn ? "foot-bar__dot--ok" : "foot-bar__dot--off"}`}
-          />
-          <span>主 {masterOn ? (snapshot?.master_port ?? "OK") : "离线"}</span>
+          <span>{connected ? t("foot.wsOk") : t("foot.wsReconnecting")}</span>
         </span>
         {snapshot && (
-          <span className="foot-bar__item foot-bar__hide-sm">
-            {snapshot.frame_count.toLocaleString()} ticks
+          <span className="foot-bar__item foot-bar__hide-sm" title={portTooltip}>
+            {t("foot.ticks", { count: snapshot.frame_count.toLocaleString() })}
           </span>
         )}
       </div>
@@ -55,14 +47,24 @@ export function StatusFoot({ connected, snapshot, onOpenDrawer }: Props) {
             <span>{snapshot.last_error}</span>
           </span>
         )}
+        {onLogout && (
+          <button
+            type="button"
+            className="foot-bar__logout"
+            onClick={onLogout}
+            title={t("foot.logoutTitle")}
+          >
+            {t("foot.logout")}
+          </button>
+        )}
         <button
           type="button"
           className={`foot-bar__safety-badge${safety ? " is-safe" : " is-off"}`}
           onClick={onOpenDrawer}
-          title="点击打开「设备与设置」抽屉管理安全策略"
+          title={t("foot.safetyTitle")}
         >
           <ShieldIcon size={12} />
-          <span>{safety ? "安全保护开启" : "限速保护已关"}</span>
+          <span>{safety ? t("foot.safetyOn") : t("foot.safetyOff")}</span>
         </button>
       </div>
     </footer>
