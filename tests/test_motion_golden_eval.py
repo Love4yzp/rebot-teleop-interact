@@ -651,3 +651,79 @@ def test_golden_showroom_full_run_lifecycle(
     final_pose = slave.get_measured_joint_states()
     _assert_pose_close(final_pose, _pose(), HOME_POSITION_TOLERANCE_RAD, joints=ARM_JOINTS)
     assert math.isclose(final_pose["gripper"], end_action_pose["gripper"], abs_tol=0.02)
+
+
+# ---------------------------------------------------------------------------
+# 5. Built-in real recorded seed actions (J4012)
+# ---------------------------------------------------------------------------
+
+def test_golden_builtin_real_seed_actions_full_lifecycle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Every built-in seed action passes safety check and runs full trigger lifecycle cleanly."""
+    from backend.storage import DEFAULT_SEED_DIR
+    from scripts.check_showcase_actions import check_actions
+
+    ok, errors, _infos = check_actions(
+        DEFAULT_SEED_DIR,
+        required_keys=("wave", "dance"),
+    )
+    assert ok, f"Built-in seed actions failed safety check: {errors}"
+
+    seed_files = sorted(DEFAULT_SEED_DIR.glob("*.json"))
+    assert seed_files, "Expected built-in seed action files"
+
+    for fp in seed_files:
+        case_dir = tmp_path / fp.stem
+        case_dir.mkdir()
+        start_pose = _pose(0.8, -0.6, -0.7, 0.0, 0.0, 0.0, -0.25)
+        ctrl, lib, clock, slave = _setup_controller(
+            case_dir,
+            monkeypatch,
+            initial_pose=start_pose,
+            transition_max_vel_rad_s=1.0,
+            max_joint_vel_rad_s=4.0,
+        )
+        assert lib.seed_default_actions(DEFAULT_SEED_DIR) == len(seed_files)
+
+        import json as _json
+        key = _json.loads(fp.read_text(encoding="utf-8"))["key"]
+        run, dedup = ctrl.trigger_action(key, f"golden-seed-{key}")
+        assert dedup is False
+        run_id = run["run_id"]
+        expected_s = run["expected_duration_s"]
+        assert expected_s > 0.0
+
+        seen_phases: list[str] = [run["phase"]]
+        for _ in range(int(math.ceil(40.0 / _DT))):
+            clock.advance(_DT)
+            ctrl.step_once(_DT)
+            rec = ctrl.get_run(run_id)
+            if rec["phase"] and seen_phases[-1] != rec["phase"]:
+                seen_phases.append(rec["phase"])
+            if rec["status"] != "running":
+                break
+
+        final_run = ctrl.get_run(run_id)
+        assert final_run["status"] == "completed", f"{key} ended with {final_run}"
+        assert seen_phases == ["homing_start", "approach", "playing", "homing_end"], (
+            f"{key} phases={seen_phases}"
+        )
+        assert final_run["phase"] is None
+        assert final_run["ended_at"] is not None
+
+        snap = ctrl.snapshot()
+        assert snap["mode"] == "standby"
+        assert snap["slave_torque_enabled"] is True
+        assert slave.disable_events == []
+
+        _assert_all_finite_and_in_limits(slave.commands)
+        max_vel, _ = _max_velocities_and_steps(slave.commands, start_pose)
+        for j in ARM_JOINTS:
+            assert max_vel[j] <= ctrl.cfg.max_joint_vel_rad_s + 1e-2, (
+                f"{key} {j} vel {max_vel[j]:.3f} exceeded cap {ctrl.cfg.max_joint_vel_rad_s}"
+            )
+
+        final_pose = slave.get_measured_joint_states()
+        _assert_pose_close(final_pose, _pose(), HOME_POSITION_TOLERANCE_RAD, joints=ARM_JOINTS)

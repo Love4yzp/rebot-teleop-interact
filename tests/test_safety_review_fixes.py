@@ -567,9 +567,9 @@ def test_p1_8_check_showcase_new_rules(tmp_path: Path):
     """P1-8: Each new check_showcase_actions rule has one passing and one failing case."""
     ad = tmp_path / "actions"
 
-    # Baseline passing pair
+    # Baseline passing pair (matches default required keys: wave,dance)
     dance_p = _write_raw_action(ad, "dance", _base_action_payload("dance", "dance"))
-    _write_raw_action(ad, "lift", _base_action_payload("lift", "lift"))
+    _write_raw_action(ad, "wave", _base_action_payload("wave", "wave"))
     assert check_showcase_actions.main(["--dir", str(tmp_path)]) == 0
 
     # 1. First frame t in [0.0, 0.05]
@@ -586,10 +586,10 @@ def test_p1_8_check_showcase_new_rules(tmp_path: Path):
     p = _base_action_payload("dance", "dance")
     p["key"] = "dance_01"
     dance_p.write_text(json.dumps(p), encoding="utf-8")
-    assert check_showcase_actions.main(["--dir", str(tmp_path), "--required-keys", "dance_01,lift"]) == 0
+    assert check_showcase_actions.main(["--dir", str(tmp_path), "--required-keys", "dance_01,wave"]) == 0
     p["key"] = "Bad-Key"
     dance_p.write_text(json.dumps(p), encoding="utf-8")
-    assert check_showcase_actions.main(["--dir", str(tmp_path), "--required-keys", "Bad-Key,lift"]) == 1
+    assert check_showcase_actions.main(["--dir", str(tmp_path), "--required-keys", "Bad-Key,wave"]) == 1
 
     # 3. ActionLibrary._read / ActionMeta loadable (missing id caught!)
     p = _base_action_payload("dance", "dance")

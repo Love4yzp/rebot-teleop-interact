@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from .models import (
     ACTION_KEY_RE,
     Action,
+    ActionMeta,
     Invocation,
     PlayMode,
     SettingsState,
@@ -32,6 +33,8 @@ from .models import (
 
 log = logging.getLogger(__name__)
 
+DEFAULT_SEED_DIR = Path(__file__).resolve().parent / "seed_actions"
+SEEDED_SENTINEL_NAME = ".seeded_defaults"
 _UNSET = object()
 
 
@@ -105,8 +108,7 @@ class ActionLibrary:
     def _path(self, action_id: str) -> Path:
         return self.actions_dir / f"{action_id}.json"
 
-    def _atomic_write(self, path: Path, payload: dict) -> None:
-        tmp = path.with_suffix(".json.tmp")
+    def _atomic_write_file(self, path: Path, tmp: Path, payload: dict) -> None:
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False)
@@ -119,6 +121,18 @@ class ActionLibrary:
             except OSError as unlink_err:
                 log.warning("Failed to remove temp file %s: %s", tmp, unlink_err)
             raise
+
+    def _atomic_write(self, path: Path, payload: dict) -> None:
+        self._atomic_write_file(path, path.with_suffix(".json.tmp"), payload)
+
+    def _write_seeded_sentinel(self, reason: str, action_ids: list[str]) -> None:
+        sentinel = self.root / SEEDED_SENTINEL_NAME
+        tmp = sentinel.with_name(f"{sentinel.name}.tmp")
+        self._atomic_write_file(
+            sentinel,
+            tmp,
+            {"reason": reason, "seeded_at": _now_iso(), "action_ids": action_ids},
+        )
 
     def _read(self, path: Path) -> Action:
         with open(path, encoding="utf-8") as f:
@@ -599,3 +613,71 @@ class ActionLibrary:
                     log.warning("Failed to import %s: %s", path, e)
             log.info("Imported %d legacy slot file(s) to action library", imported)
             return imported
+
+    # ------------------------------------------------------------------
+    # Built-in default action seeding (one-time)
+    # ------------------------------------------------------------------
+    def seed_default_actions(self, seed_dir: Path | None = None) -> int:
+        """Seed built-in actions once when actions/ is empty and no sentinel exists.
+
+        Writes ``<root>/.seeded_defaults`` after seeding (or on detecting existing
+        user actions) so deleting built-in actions never causes them to reappear
+        on restart. Returns the number of seeded actions.
+        """
+        with self._lock:
+            sentinel = self.root / SEEDED_SENTINEL_NAME
+            if sentinel.exists():
+                return 0
+            if any(
+                not p.name.endswith(".json.tmp")
+                for p in self.actions_dir.glob("*.json")
+            ):
+                self._write_seeded_sentinel("existing_actions", [])
+                return 0
+
+            src_dir = Path(seed_dir) if seed_dir is not None else DEFAULT_SEED_DIR
+            if not src_dir.is_dir():
+                log.warning("Default seed directory not found: %s", src_dir)
+                return 0
+            candidates = sorted(
+                p for p in src_dir.glob("*.json")
+                if not p.name.endswith(".json.tmp")
+            )
+            if not candidates:
+                return 0
+
+            seeded_ids: list[str] = []
+            for fp in candidates:
+                try:
+                    raw = json.loads(fp.read_text(encoding="utf-8"))
+                    if not isinstance(raw, dict):
+                        raise ValueError("seed JSON root must be an object")
+                    action = self._read(fp)
+                    if (
+                        not action.id
+                        or Path(action.id).name != action.id
+                        or "/" in action.id
+                        or "\\" in action.id
+                    ):
+                        raise ValueError(f"invalid seed action id: {action.id!r}")
+                    if not isinstance(action.frames, list) or not action.frames:
+                        raise ValueError("seed action frames must be a non-empty list")
+                    if raw.get("key") is not None and action.key != raw.get("key"):
+                        raise ValueError(f"invalid seed action key: {raw.get('key')!r}")
+                    if raw.get("invocation") is not None and action.invocation is None:
+                        raise ValueError("invalid seed action invocation")
+                    ActionMeta(**action.meta_dict())
+                    dest = self._path(action.id)
+                    self._atomic_write(dest, action.full_dict())
+                    self._refresh_catalog_cache(dest, action)
+                    seeded_ids.append(action.id)
+                    log.info(
+                        "Seeded default action %s (%s, key=%s, %d frames, %.2fs)",
+                        action.id, action.name, action.key, len(action.frames), action.duration_s,
+                    )
+                except Exception as e:  # noqa: BLE001
+                    log.warning("Failed to seed default action from %s: %s", fp, e)
+
+            if seeded_ids:
+                self._write_seeded_sentinel("seeded", seeded_ids)
+            return len(seeded_ids)

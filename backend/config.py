@@ -106,6 +106,7 @@ class Config:
     disable_auto_play: bool = False    # hard override blocking both env and settings.json
     keyframe_max_vel_rad_s: float = 0.45   # safe speed cap for web keyframe jog & compilation
     disable_keyframe_editor: bool = False  # hard server lock disabling keyframe editor APIs & toggle
+    seed_default_actions: bool = True      # one-time seeding of built-in actions on empty fresh start
 
     # --- showroom auth & trigger ---
     trigger_token: str | None = None
@@ -171,6 +172,7 @@ class Config:
             disable_auto_play=_env_bool("REBOT_DISABLE_AUTO_PLAY", False),
             keyframe_max_vel_rad_s=keyframe_max_vel,
             disable_keyframe_editor=_env_bool("REBOT_DISABLE_KEYFRAME_EDITOR", False),
+            seed_default_actions=_env_bool("REBOT_SEED_DEFAULT_ACTIONS", True),
             trigger_token=trigger_token,
             admin_token=admin_token,
             require_auth=_env_bool("REBOT_REQUIRE_AUTH", False),

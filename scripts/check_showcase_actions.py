@@ -1,7 +1,7 @@
 """Read-only validator for showroom actions (acceptance A53, contract v1.5).
 
 Checks:
-1. Required action keys exist (default: ``dance,lift``), match ``ACTION_KEY_RE``,
+1. Required action keys exist (default: ``wave,dance``), match ``ACTION_KEY_RE``,
    and have no duplicate keys across the library.
 2. Each JSON file loads cleanly via ``ActionLibrary._read`` and validates as ``ActionMeta``.
 3. Each checked action has non-empty frames with first frame ``0.0 <= t <= 0.05``
@@ -86,7 +86,7 @@ def _max_zero_dist(js: dict) -> tuple[float, str]:
 
 def check_actions(
     recordings_path: Path,
-    required_keys: Iterable[str] = ("dance", "lift"),
+    required_keys: Iterable[str] = ("wave", "dance"),
     max_vel_rad_s: float = DEFAULT_MAX_VEL_RAD_S,
     max_step_rad: float = DEFAULT_MAX_STEP_RAD,
 ) -> tuple[bool, list[str], list[str]]:
@@ -243,8 +243,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--required-keys",
-        default="dance,lift",
-        help="必需存在的动作 key，逗号分隔（默认: dance,lift）",
+        default="wave,dance",
+        help="必需存在的动作 key，逗号分隔（默认: wave,dance）",
     )
     parser.add_argument(
         "--max-vel",

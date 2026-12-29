@@ -127,6 +127,8 @@ def build_app(cfg: Config | None = None) -> FastAPI:
         )
     library = ActionLibrary(cfg.recordings_dir)
     library.migrate_legacy_slots()
+    if cfg.seed_default_actions:
+        library.seed_default_actions()
     controller = Controller(cfg, library)
     external_modes = ExternalModeManager(controller, cfg.external_modes_file)
     controller.set_external_mode_provider(external_modes.active_info)

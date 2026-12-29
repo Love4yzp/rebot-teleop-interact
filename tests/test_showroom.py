@@ -62,6 +62,7 @@ def _make_cfg(tmp_path: Path, **overrides) -> Config:
         auto_play_action=None,
         auto_play_delay_s=1.0,
         ws_push_hz=25,
+        seed_default_actions=False,
     )
     base.update(overrides)
     return Config(**base)
@@ -1394,7 +1395,7 @@ def test_a53_check_showcase_actions_script(tmp_path: Path, capsys):
     dance = _make_keyed_action(
         lib, "跳舞", key="dance", duration=0.4, start_j1=0.35, peak_j1=0.45, end_j1=-0.25
     )
-    lift = _make_keyed_action(lib, "举手", key="lift", duration=0.4, peak_j1=0.05)
+    wave = _make_keyed_action(lib, "挥手", key="wave", duration=0.4, peak_j1=0.05)
 
     dance_path = lib._path(dance.id)
     before_bytes = dance_path.read_bytes()
@@ -1404,9 +1405,9 @@ def test_a53_check_showcase_actions_script(tmp_path: Path, capsys):
     assert dance_path.read_bytes() == before_bytes
 
     # Missing required key -> non-zero
-    lib.update(lift.id, key=None)
+    lib.update(wave.id, key=None)
     assert check_showcase_actions.main(["--dir", str(tmp_path)]) == 1
-    lib.update(lift.id, key="lift")
+    lib.update(wave.id, key="wave")
 
     # Joint out of hardware limits -> non-zero
     bad_lim = json.loads(before_bytes.decode("utf-8"))
@@ -1429,7 +1430,7 @@ def test_a53_check_showcase_actions_script(tmp_path: Path, capsys):
 
     # Duplicate key -> non-zero
     dance_path.write_bytes(before_bytes)
-    dup_path = lib._path(lift.id)
+    dup_path = lib._path(wave.id)
     dup_data = json.loads(dup_path.read_text(encoding="utf-8"))
     dup_data["key"] = "dance"
     dup_path.write_text(json.dumps(dup_data), encoding="utf-8")

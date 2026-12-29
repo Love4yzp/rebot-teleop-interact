@@ -60,6 +60,7 @@ def _make_cfg(tmp_path: Path, **overrides) -> Config:
         ws_push_hz=20,
         keyframe_max_vel_rad_s=0.45,
         disable_keyframe_editor=False,
+        seed_default_actions=False,
     )
     base.update(overrides)
     return Config(**base)
