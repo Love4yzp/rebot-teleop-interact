@@ -142,7 +142,7 @@ export function ActionPicker({
         </div>
 
         {selectedActions.length > 0 && (
-          <div className="queue-bar queue-bar--picker">
+          <div data-testid="queue-bar" className="queue-bar queue-bar--picker">
             <div className="queue-bar__chips">
               {selectedActions.map((a, i) => (
                 <span key={a.id} className="queue-chip-wrap">

@@ -795,7 +795,7 @@ export function DeviceDrawer({
               aria-labelledby="drawer-tab-external"
               className="drawer-tabpanel"
             >
-              <section className="drawer-sec" data-section="external-api">
+              <section className="drawer-sec" data-section="external-api" data-testid="drawer-section-external-api">
                 <div className="drawer-sec__head">
                   <h4>{t("drawer.extApiTitle")}</h4>
                   <span className="drawer-sec__sub">{extApiBadge}</span>
@@ -824,7 +824,7 @@ export function DeviceDrawer({
                   <span className="drawer-kv__val">{extApiAuthSummary}</span>
                 </div>
 
-                <div className="drawer-activity">
+                <div className="drawer-activity" data-testid="drawer-activity">
                   <div className="drawer-code-block__label">{t("drawer.extApiActivityLabel")}</div>
                   <div className="drawer-activity__line">
                     {extApi?.last_catalog_sync_ts != null
@@ -857,7 +857,7 @@ export function DeviceDrawer({
                 {revealedKey && (
                   <div className="drawer-secret-card" role="region" aria-label={t("drawer.extApiOneTimeTitle")}>
                     <div className="drawer-secret-card__title">{t("drawer.extApiOneTimeTitle")}</div>
-                    <code className="drawer-secret-card__key">{revealedKey}</code>
+                    <code className="drawer-secret-card__key" data-testid="drawer-secret-key">{revealedKey}</code>
                     <p className="drawer-sec__note">{t("drawer.extApiOneTimeHint")}</p>
                     <div className="drawer-inline-form__actions">
                       <button
@@ -914,7 +914,7 @@ export function DeviceDrawer({
               className="drawer-tabpanel"
             >
               {auth && (
-                <section className="drawer-sec" data-section="security">
+                <section className="drawer-sec" data-section="security" data-testid="drawer-section-security">
                   <div className="drawer-sec__head">
                     <h4>{t("drawer.securityTitle")}</h4>
                     <span className="drawer-sec__sub">{authModeBadge}</span>
@@ -1066,7 +1066,7 @@ export function DeviceDrawer({
               </section>
 
               {onLogout && (
-                <section className="drawer-sec" data-section="session">
+                <section className="drawer-sec" data-section="session" data-testid="drawer-section-session">
                   <div className="drawer-sec__head">
                     <h4>{t("drawer.sessionTitle")}</h4>
                     <span className="drawer-sec__sub">{authModeBadge}</span>

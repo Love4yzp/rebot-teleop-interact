@@ -140,7 +140,7 @@ export function StageMain({
     return (
       <div className="stage-panel stage-panel--center">
         <div className="mode-indicator">
-          <div className="mode-indicator__title" style={{ color: "var(--accent-rec)" }}>
+          <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-rec)" }}>
             {t("record.title")}
           </div>
           <div className="mode-indicator__subtitle">{t("record.subtitle")}</div>
@@ -239,7 +239,7 @@ export function StageMain({
     return (
       <div className="stage-panel stage-panel--center">
         <div className="mode-indicator">
-          <div className="mode-indicator__title" style={{ color: "var(--accent-trans)" }}>
+          <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-trans)" }}>
             {title}
           </div>
           <div className="mode-indicator__subtitle">{sub}</div>
@@ -291,7 +291,7 @@ export function StageMain({
     return (
       <div className="stage-panel stage-panel--center">
         {qLen > 1 && (
-          <div className="queue-stepper" aria-label={t("play.queueStepperAria")}>
+          <div data-testid="queue-stepper" className="queue-stepper" aria-label={t("play.queueStepperAria")}>
             {queueIds.map((id, i) => {
               const item = actions.find((a) => a.id === id);
               const stateCls =
@@ -312,7 +312,7 @@ export function StageMain({
         )}
 
         <div className="mode-indicator">
-          <div className="mode-indicator__title" style={{ color: "var(--accent-play)" }}>
+          <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-play)" }}>
             {snapshot.safety_enabled ? t("play.titleSafe") : t("play.titleUnsafe")}
           </div>
           <div className="mode-indicator__subtitle">
@@ -330,7 +330,7 @@ export function StageMain({
             </span>
             <span className="big-stat__denom">/ {dur.toFixed(1)}s</span>
             {isLoop && (
-              <span className="loop-badge">
+              <span data-testid="loop-badge" className="loop-badge">
                 <LoopIcon size={12} />
                 <span>
                   {loopCount > 0 ? t("play.loopCycle", { count: loopCount }) : t("play.looping")}
@@ -460,6 +460,7 @@ export function StageMain({
               <div className="paused-stage__actions">
                 <button
                   type="button"
+                  data-testid="resume-btn"
                   className="paused-stage__resume"
                   onClick={async () => {
                     try {
@@ -688,7 +689,7 @@ export function StageMain({
   return (
     <div className="stage-panel stage-panel--center">
       <div className="mode-indicator">
-        <div className="mode-indicator__title" style={{ color: "var(--accent-return)" }}>
+        <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-return)" }}>
           {t("return.title")}
         </div>
         <div className="mode-indicator__subtitle">{t("return.subtitle")}</div>
@@ -959,6 +960,7 @@ function WorkspaceStage({
             {settings.keyframe_editor_enabled && !settings.keyframe_editor_locked && (
               <button
                 type="button"
+                data-testid="keyframe-entry-btn"
                 className="cta-btn cta-btn--tile cta-btn--beta"
                 disabled={busy || !snapshot.slave_connected || snapshot.mode !== "standby"}
                 onClick={onOpenKeyframeEditor}
@@ -985,7 +987,7 @@ function WorkspaceStage({
               </div>
               <div className="ext-modes__list">
                 {externalModes.map((m) => (
-                  <div key={m.id} className="ext-mode-card">
+                  <div key={m.id} data-testid="ext-mode-card" className="ext-mode-card">
                     <div className="ext-mode-card__meta">
                       <div className="ext-mode-card__name">{m.name}</div>
                       {m.description ? (
@@ -1067,7 +1069,7 @@ function WorkspaceStage({
 
         <section className="quick-library">
           {liveSaved && (
-            <div className="review-banner">
+            <div data-testid="review-banner" className="review-banner">
               <div className="review-banner__info">
                 <div className="review-banner__title">
                   {t("review.justRecorded")}
@@ -1195,7 +1197,7 @@ function WorkspaceStage({
           </div>
 
           {selectedActions.length > 0 && (
-            <div className="queue-bar">
+            <div data-testid="queue-bar" className="queue-bar">
               <div className="queue-bar__chips">
                 {selectedActions.map((a, i) => (
                   <span key={a.id} className="queue-chip-wrap">

@@ -454,7 +454,7 @@ function AppInner() {
 
       {needsLogin && (
         <div className="conn-overlay">
-          <form className="conn-card login-form" onSubmit={(e) => void handleLogin(e)}>
+          <form data-testid="login-form" className="conn-card login-form" onSubmit={(e) => void handleLogin(e)}>
             <div className="login-form__head">
               <span className="brand">rebot-teleop-interact</span>
               <LangToggle />

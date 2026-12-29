@@ -426,7 +426,7 @@ export function ActionTriggerPanel({
 
   if (!action) {
     return (
-      <aside className="trigger-panel trigger-panel--empty" aria-label={t("trigger.panelAria")}>
+      <aside data-testid="trigger-panel" className="trigger-panel trigger-panel--empty" aria-label={t("trigger.panelAria")}>
         <div className="trigger-panel__empty-title">{t("trigger.emptyTitle")}</div>
         <div className="trigger-panel__empty-sub">{t("trigger.emptySub")}</div>
       </aside>
@@ -437,6 +437,7 @@ export function ActionTriggerPanel({
 
   return (
     <aside
+      data-testid="trigger-panel"
       className="trigger-panel"
       aria-label={t("trigger.panelAria")}
       data-action-id={action.id}
@@ -499,6 +500,7 @@ export function ActionTriggerPanel({
             ) : keyValue ? (
               <>
                 <span
+                  data-testid="key-pill"
                   className="key-pill mono"
                   tabIndex={disabled ? -1 : 0}
                   title={t("trigger.keyPillTooltip")}
@@ -629,6 +631,7 @@ export function ActionTriggerPanel({
 
           <details className="rec-row__advanced" open={objectsExpanded}>
             <summary
+              data-testid="trigger-advanced-summary"
               className="rec-row__advanced-summary"
               onClick={(e) => {
                 e.preventDefault();
@@ -689,7 +692,7 @@ export function ActionTriggerPanel({
         </section>
 
         {formError && (
-          <div className="rec-row__form-error" role="alert">
+          <div data-testid="trigger-form-error" className="rec-row__form-error" role="alert">
             {formError}
           </div>
         )}

@@ -186,6 +186,7 @@ export function RecordingRow({
 
   return (
     <div
+      data-testid="action-row"
       className={`rec-row ${variant === "picker" ? "rec-row--picker" : "rec-row--quick"}${selected ? " is-selected" : ""}${active ? " is-active" : ""}${onInspect ? " is-clickable" : ""}`}
       onClick={() => {
         if (!editing && onInspect) onInspect(action, false);
@@ -194,6 +195,7 @@ export function RecordingRow({
       {selectable && onToggleSelect && (
         <button
           type="button"
+          data-testid="action-checkbox"
           className={`rec-row__check${selected ? " is-checked" : ""}`}
           onClick={(e) => {
             e.stopPropagation();
@@ -239,6 +241,7 @@ export function RecordingRow({
             </span>
             {action.key ? (
               <span
+                data-testid="action-key-badge"
                 className="key-badge mono"
                 title={t("row.keyBadgeTitle", { key: action.key })}
               >
@@ -296,6 +299,7 @@ export function RecordingRow({
         <div className="rec-row__more-wrap" ref={menuRef}>
           <button
             type="button"
+            data-testid="action-more-btn"
             className="rec-row__more"
             onClick={() => setMenuOpen((v) => !v)}
             aria-label={t("row.moreAria", { name: action.name })}
