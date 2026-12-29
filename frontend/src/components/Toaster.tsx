@@ -58,6 +58,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <button
             key={t.id}
             type="button"
+            data-testid="toast"
             className="toast"
             onClick={() => dismiss(t.id)}
             style={{ "--toast-accent": COLOR[t.kind] } as CSSProperties}

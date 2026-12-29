@@ -165,10 +165,16 @@ export function JointPanel({
               const masterNorm = masterPresent ? normalise(mv, j.range) : 0;
 
               return (
-                <div className="joint-bar" key={j.key}>
+                <div
+                  className="joint-bar"
+                  key={j.key}
+                  data-testid="joint-row"
+                  data-joint={j.key}
+                >
                   <div className="joint-bar__row">
                     <span className="joint-bar__label">{j.label}</span>
                     <span
+                      data-testid="joint-value"
                       className={`joint-bar__value${nearLimit ? " is-warn" : ""}`}
                       title={
                         present

@@ -59,6 +59,7 @@ export function StatusFoot({ connected, snapshot, onOpenDrawer, onLogout }: Prop
         )}
         <button
           type="button"
+          data-testid="safety-badge"
           className={`foot-bar__safety-badge${safety ? " is-safe" : " is-off"}`}
           onClick={onOpenDrawer}
           title={t("foot.safetyTitle")}

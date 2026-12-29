@@ -320,6 +320,7 @@ export const TagInput = forwardRef<TagInputHandle, Props>(function TagInput(
               >
                 <input
                   ref={inlineInputRef}
+                  data-testid="pill-editor-input"
                   className="pill-editor__input"
                   style={{ width: `${ch}ch` }}
                   value={editDraft}
@@ -350,6 +351,8 @@ export const TagInput = forwardRef<TagInputHandle, Props>(function TagInput(
           return (
             <span
               key={`${item}-${idx}`}
+              data-testid={variant === "phrase" ? "pill-phrase" : "pill-object"}
+              data-armed={isArmed ? "true" : "false"}
               className={`pill ${variantCls}${isArmed ? " is-armed" : ""}${isConflict ? " is-conflict" : ""}`}
               tabIndex={disabled ? -1 : 0}
               title={t("pill.tooltip")}
@@ -363,7 +366,7 @@ export const TagInput = forwardRef<TagInputHandle, Props>(function TagInput(
               }}
               onKeyDown={(e) => handlePillKeyDown(e, idx)}
             >
-              <span className="pill__text">{item}</span>
+              <span data-testid="pill-text" className="pill__text">{item}</span>
               <button
                 type="button"
                 className="pill__x"

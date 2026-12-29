@@ -349,7 +349,7 @@ export function KeyframeEditor({
   const movePct = Math.round((snapshot.transition_progress ?? 0) * 100);
 
   return (
-    <div className="stage-panel kf-editor">
+    <div data-testid="keyframe-editor" className="stage-panel kf-editor">
       <div className="kf-editor__topbar">
         <div className="kf-editor__heading">
           <div className="kf-editor__title-row">
@@ -422,7 +422,7 @@ export function KeyframeEditor({
               const draftDeg = draft * RAD_TO_DEG;
 
               return (
-                <div key={j.key} className="kf-axis-row" data-joint={j.key}>
+                <div key={j.key} data-testid="keyframe-axis-row" className="kf-axis-row" data-joint={j.key}>
                   <div className="kf-axis-row__top">
                     <span className="kf-axis-row__label">{j.label}</span>
                     <div className="kf-axis-row__readout mono">
@@ -594,6 +594,7 @@ export function KeyframeEditor({
                 return (
                   <div
                     key={kf.id}
+                    data-testid="keyframe-card"
                     className={`kf-frame-card${check.tooFast || check.invalidRange ? " is-warn" : ""}`}
                   >
                     <div className="kf-frame-card__head">

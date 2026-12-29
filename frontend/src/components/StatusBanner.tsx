@@ -145,6 +145,8 @@ export function StatusBanner({
         <div className="cmd-header__right">
           <button
             type="button"
+            data-testid="ext-live-btn"
+            data-live="false"
             className="ext-live-btn"
             onClick={onOpenExternalDrawer}
             disabled
@@ -263,6 +265,8 @@ export function StatusBanner({
       <div className="cmd-header__right">
         <button
           type="button"
+          data-testid="ext-live-btn"
+          data-live={extLive ? "true" : "false"}
           className={`ext-live-btn${extLive ? " is-live" : ""}`}
           onClick={onOpenExternalDrawer}
           title={
