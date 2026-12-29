@@ -73,26 +73,7 @@ def _make_action(lib: ActionLibrary, name: str, target_j1: float = 0.2, duration
 def _step_until(ctrl: Controller, predicate, timeout_s: float = 2.0, dt: float = 0.015) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        ctrl._tick_autoplay()
-        mode = ctrl.mode
-        if mode == "transition":
-            js, should_disable = ctrl._update_transition()
-            if js:
-                ctrl._send_safely(js, dt, source="transition")
-            if should_disable:
-                ctrl._finish_home_and_disable()
-        elif mode == "playback":
-            js = ctrl._update_playback()
-            if js:
-                ctrl._send_safely(js, dt, source="playback")
-        elif mode in ("follow", "record"):
-            js = ctrl._read_master_live()
-            if js:
-                ctrl._send_safely(js, dt, source=mode)
-        elif mode == "return_to_follow":
-            js = ctrl._update_return_to_follow()
-            if js:
-                ctrl._send_safely(js, dt, source="return_to_follow")
+        ctrl.step_once(dt)
         if predicate():
             return True
         time.sleep(dt)
@@ -351,21 +332,23 @@ def test_boot_autoplay_cold_boot_once_and_deleted_action_safe(tmp_path: Path):
     ctrl.probe_hardware_once()
     assert ctrl.snapshot()["auto_play_countdown_s"] is not None
     ctrl._autoplay_deadline = time.monotonic() - 0.05
-    ctrl._tick_autoplay()
-    assert ctrl.mode in ("transition", "playback")
+    ctrl.step_once(0.015)
+    assert ctrl.snapshot()["mode"] in ("transition", "playback")
 
     # Pause & resume must never re-arm auto-play
     ctrl.pause()
     ctrl.resume()
-    assert ctrl.mode == "standby" and ctrl.snapshot()["auto_play_countdown_s"] is None
+    snap = ctrl.snapshot()
+    assert snap["mode"] == "standby" and snap["auto_play_countdown_s"] is None
 
     # Deleting action during countdown skips cleanly without setting last_error
     ctrl2 = Controller(_make_cfg(tmp_path, auto_play_delay_s=1.0), lib)
     ctrl2.probe_hardware_once()
     lib.delete(act.id)
     ctrl2._autoplay_deadline = time.monotonic() - 0.05
-    ctrl2._tick_autoplay()
-    assert ctrl2.mode == "standby" and ctrl2.last_error is None
+    ctrl2.step_once(0.015)
+    snap2 = ctrl2.snapshot()
+    assert snap2["mode"] == "standby" and snap2["last_error"] is None
 
 
 def test_threaded_http_and_websocket_e2e(tmp_path: Path):

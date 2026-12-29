@@ -24,6 +24,7 @@ e2e = [
 [tool.pytest.ini_options]
 markers = [
     "e2e: full-stack browser E2E tests requiring Playwright + Chromium and built frontend/dist",
+    "golden: L2 motion quality golden trajectory evaluation tests",
 ]
 addopts = "-m 'not e2e'"
 

@@ -106,32 +106,10 @@ def _make_keyed_action(
     return action
 
 
-def _step_once(ctrl: Controller, dt: float = 0.02) -> None:
-    mode = ctrl.mode
-    if mode == "transition":
-        js, should_disable = ctrl._update_transition()
-        if js:
-            ctrl._send_safely(js, dt, source="transition")
-        if should_disable:
-            ctrl._finish_home_and_disable()
-    elif mode == "playback":
-        js = ctrl._update_playback()
-        if js:
-            ctrl._send_safely(js, dt, source="playback")
-    elif mode in ("follow", "record"):
-        js = ctrl._read_master_live()
-        if js:
-            ctrl._send_safely(js, dt, source=mode)
-    elif mode == "return_to_follow":
-        js = ctrl._update_return_to_follow()
-        if js:
-            ctrl._send_safely(js, dt, source="return_to_follow")
-
-
 def _step_until(ctrl: Controller, predicate, timeout_s: float = 2.0, dt: float = 0.015) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        _step_once(ctrl, dt)
+        ctrl.step_once(dt)
         if predicate():
             return True
         time.sleep(dt)
@@ -1128,46 +1106,48 @@ def test_a30_completed_only_after_last_frame_sent_and_failure_marks_failed(tmp_p
     # Case 1: normal completion only AFTER homing_end's last instruction is actually sent
     run, _ = ctrl.trigger_action("dance", "ok-send")
     assert _step_until(ctrl, lambda: ctrl.get_run(run["run_id"])["phase"] == "homing_end", timeout_s=2.0)
+    sent_frames: list[dict] = []
+    orig_send = ctrl.slaves[0].send_joint_states
+    ctrl.slaves[0].send_joint_states = lambda pose: (sent_frames.append(dict(pose)), orig_send(pose))[-1]
     ctrl.transition_start_time = time.monotonic() - 10.0
-    final_frame, _ = ctrl._update_transition()
-    assert final_frame is not None
+    ctrl.step_once(0.02)
+    assert len(sent_frames) == 1
     # Still running until final frame is sent and settle completes
     assert ctrl.get_run(run["run_id"])["status"] == "running"
     assert ctrl.get_run(run["run_id"])["phase"] == "homing_end"
-    assert ctrl._send_safely(final_frame, 0.02, source="transition") is not None
-    assert ctrl.get_run(run["run_id"])["status"] == "running"
 
     # Now advance past settle without sending another frame -> transitions to completed
     ctrl._home_settle_until = time.monotonic() - 0.01
-    last_out, should_disable = ctrl._update_transition()
-    assert last_out is None and should_disable is False
+    ctrl.step_once(0.02)
+    assert len(sent_frames) == 1
     rec_ok = ctrl.get_run(run["run_id"])
     assert rec_ok["status"] == "completed" and rec_ok["phase"] is None
-    assert ctrl.mode == "standby" and ctrl.slaves[0].torque_enabled is True
+    snap_ok = ctrl.snapshot()
+    assert snap_ok["mode"] == "standby" and snap_ok["slave_torque_enabled"] is True
+    ctrl.slaves[0].send_joint_states = orig_send
 
-    # Case 2: ending-home final instruction NOT sent -> failed (never falsely completed)
+    # Case 2: ending-home final instruction NOT sent (slave returns False) -> failed (never falsely completed)
     run_skip, _ = ctrl.trigger_action("dance", "skip-final-send")
     assert _step_until(ctrl, lambda: ctrl.get_run(run_skip["run_id"])["phase"] == "homing_end", timeout_s=2.0)
+    ctrl.slaves[0].send_joint_states = lambda _pose: False
     ctrl.transition_start_time = time.monotonic() - 10.0
-    skipped_frame, _ = ctrl._update_transition()
-    assert skipped_frame is not None
+    ctrl.step_once(0.02)
     ctrl._home_settle_until = time.monotonic() - 0.01
-    ctrl._update_transition()
+    ctrl.step_once(0.02)
     rec_skip = ctrl.get_run(run_skip["run_id"])
     assert rec_skip["status"] == "failed" and rec_skip["reason"] == "send_failed"
+    ctrl.slaves[0].send_joint_states = orig_send
 
     # Case 3: ending-home last-frame send raises -> failed
     run2, _ = ctrl.trigger_action("dance", "fail-send")
     assert _step_until(ctrl, lambda: ctrl.get_run(run2["run_id"])["phase"] == "homing_end", timeout_s=2.0)
     ctrl.transition_start_time = time.monotonic() - 10.0
-    last_frame2, _ = ctrl._update_transition()
-    assert last_frame2 is not None
 
     def boom(_js):
         raise OSError("USB disconnected on final homing frame")
 
     ctrl.slaves[0].send_joint_states = boom
-    ctrl._send_safely(last_frame2, 0.02, source="transition")
+    ctrl.step_once(0.02)
     final = ctrl.get_run(run2["run_id"])
     assert final["status"] == "failed" and final["reason"] == "send_failed" and final["phase"] is None
 
@@ -1183,8 +1163,6 @@ def test_a30_final_send_race_isolates_old_and_new_runs(tmp_path: Path):
     r1_id = r1["run_id"]
     assert _step_until(ctrl, lambda: ctrl.get_run(r1_id)["phase"] == "homing_end", timeout_s=2.0)
     ctrl.transition_start_time = time.monotonic() - 10.0
-    final_frame, _ = ctrl._update_transition()
-    assert final_frame is not None
 
     send_entered = threading.Event()
     send_release = threading.Event()
@@ -1202,7 +1180,7 @@ def test_a30_final_send_race_isolates_old_and_new_runs(tmp_path: Path):
     def sender():
         barrier.wait()
         try:
-            ctrl._send_safely(final_frame, 0.02, source="transition")
+            ctrl.step_once(0.02)
         except RuntimeError as e:
             stale_error.append(e)
 
@@ -1491,7 +1469,7 @@ def test_a60_trigger_far_from_zero_walks_all_four_phases_and_keeps_torque(tmp_pa
     seen_phases: list[str] = [run["phase"]]
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
-        _step_once(ctrl, 0.02)
+        ctrl.step_once(0.02)
         rec = ctrl.get_run(run["run_id"])
         if rec["phase"] and (not seen_phases or seen_phases[-1] != rec["phase"]):
             seen_phases.append(rec["phase"])
@@ -1575,7 +1553,7 @@ def test_a63_cancel_in_all_four_phases_stops_immediately(
     # Advance cleanly to the target phase
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and ctrl.get_run(run_id)["phase"] != target_phase:
-        _step_once(ctrl, 0.015)
+        ctrl.step_once(0.015)
         if ctrl.mode == "transition" and ctrl.transition_kind == "to_home":
             if ctrl._home_settle_until is not None and ctrl._active_run_last_send_ok:
                 ctrl._home_settle_until = time.monotonic() - 0.01
@@ -1632,7 +1610,7 @@ def test_a64_homing_speed_cap_gripper_preserved_and_busy_rejected(tmp_path: Path
     # Advance to homing_end
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and ctrl.get_run(run["run_id"])["phase"] != "homing_end":
-        _step_once(ctrl, 0.015)
+        ctrl.step_once(0.015)
         if ctrl.mode == "transition" and ctrl.transition_kind == "to_home":
             if ctrl._home_settle_until is not None:
                 ctrl._home_settle_until = time.monotonic() - 0.01

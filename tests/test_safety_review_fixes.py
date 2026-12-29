@@ -112,12 +112,10 @@ def test_p0_1_trigger_syncs_baseline_small_delta(tmp_path: Path):
     ctrl.slaves[0].send_joint_states = rec_send
     run, _ = ctrl.trigger_action("dance", "p0-1-small")
     assert run["phase"] == "homing_start"
-    assert math.isclose(ctrl.last_output_joint_states["joint1"], 0.4, abs_tol=1e-6)
+    assert math.isclose(ctrl.snapshot()["joint_states"]["joint1"], 0.4, abs_tol=1e-6)
 
-    js, _ = ctrl._update_transition()
-    assert js is not None
-    out = ctrl._send_safely(js, 1.0 / 30.0, source="transition")
-    assert out is not None and sent
+    ctrl.step_once(1.0 / 30.0)
+    assert sent
     assert sent[0]["joint1"] <= 0.41, f"Expected first frame near measured 0.4, got {sent[0]['joint1']}"
 
 
@@ -131,14 +129,20 @@ def test_p0_1_trigger_syncs_baseline_large_delta_no_spike_pause(tmp_path: Path):
     ctrl.slaves[0]._pose = _pose(0.0)
     ctrl.last_output_joint_states = _pose(2.0)
 
+    sent: list[dict[str, float]] = []
+    orig_send = ctrl.slaves[0].send_joint_states
+
+    def rec_send(js):
+        sent.append(dict(js))
+        orig_send(js)
+
+    ctrl.slaves[0].send_joint_states = rec_send
     run, _ = ctrl.trigger_action("dance", "p0-1-large")
     assert run["phase"] == "approach"
-    js, _ = ctrl._update_transition()
-    assert js is not None
-    out = ctrl._send_safely(js, 1.0 / 30.0, source="transition")
-    assert out is not None
-    assert ctrl.mode == "transition"
-    assert abs(out["joint1"]) < 0.1
+    ctrl.step_once(1.0 / 30.0)
+    assert len(sent) == 1
+    assert ctrl.snapshot()["mode"] == "transition"
+    assert abs(sent[0]["joint1"]) < 0.1
 
 
 @pytest.mark.parametrize("entry", ["play", "home_disable", "follow", "record"])
@@ -175,15 +179,22 @@ def test_p0_1_web_entries_refresh_outside_lock_and_sync_baseline(tmp_path: Path,
     else:
         ctrl.start_record("rec")
 
-    assert lock_was_free and all(lock_was_free), "measured pose refresh must run outside controller.lock"
-    assert math.isclose(ctrl.last_output_joint_states["joint1"], measured_j1, abs_tol=1e-6)
+    sent: list[dict[str, float]] = []
+    orig_send = ctrl.slaves[0].send_joint_states
 
-    js, _ = ctrl._update_transition()
-    assert js is not None
-    out = ctrl._send_safely(js, 1.0 / 30.0, source="transition")
-    assert out is not None
-    assert ctrl.mode == "transition"
-    assert abs(out["joint1"] - measured_j1) <= 0.15
+    def rec_send(js):
+        sent.append(dict(js))
+        orig_send(js)
+
+    ctrl.slaves[0].send_joint_states = rec_send
+
+    assert lock_was_free and all(lock_was_free), "measured pose refresh must run outside controller.lock"
+    assert math.isclose(ctrl.snapshot()["joint_states"]["joint1"], measured_j1, abs_tol=1e-6)
+
+    ctrl.step_once(1.0 / 30.0)
+    assert len(sent) == 1
+    assert ctrl.snapshot()["mode"] == "transition"
+    assert abs(sent[0]["joint1"] - measured_j1) <= 0.15
 
 
 # ---------------------------------------------------------------------------
@@ -199,18 +210,24 @@ def test_p0_2_stale_frame_after_stop_or_pause_not_sent(tmp_path: Path, cancel_op
     ctrl.probe_hardware_once()
 
     run, _ = ctrl.trigger_action("dance", f"p0-2-{cancel_op}")
-    js, _should_disable, epoch = ctrl._update_transition_with_epoch()
-    assert js is not None
 
     sent: list[dict] = []
     ctrl.slaves[0].send_joint_states = lambda pose: sent.append(dict(pose))
 
-    if cancel_op == "stop":
-        ctrl.stop_playback()
-    else:
-        ctrl.pause()
+    # Concurrency hook: inject stop/pause in the exact window between frame
+    # generation and _send_safely inside step_once(), which cannot be hit
+    # deterministically from a single thread using public methods alone.
+    orig_send_safely = ctrl._send_safely
 
-    assert ctrl._send_safely(js, 0.02, source="transition", expected_epoch=epoch) is None
+    def racy_send_safely(target_js, dt, source, expected_epoch=None):
+        if cancel_op == "stop":
+            ctrl.stop_playback()
+        else:
+            ctrl.pause()
+        return orig_send_safely(target_js, dt, source=source, expected_epoch=expected_epoch)
+
+    ctrl._send_safely = racy_send_safely  # type: ignore[method-assign]
+    ctrl.step_once(0.02)
     assert sent == []
     assert ctrl.get_run(run["run_id"])["status"] == "stopped"
 
@@ -223,21 +240,29 @@ def test_p0_2_stop_and_immediate_retrigger_drops_stale_frame(tmp_path: Path):
     ctrl.probe_hardware_once()
 
     r1, _ = ctrl.trigger_action("dance", "p0-2-r1")
-    js1, _d, epoch1 = ctrl._update_transition_with_epoch()
-    assert js1 is not None
 
     sent: list[dict] = []
     ctrl.slaves[0].send_joint_states = lambda pose: sent.append(dict(pose))
+    r2_holder: list[dict] = []
 
-    ctrl.stop_playback()
-    r2, _ = ctrl.trigger_action("dance", "p0-2-r2")
+    # Concurrency hook: inject stop + immediate retrigger + stale NaN frame in
+    # the exact window between frame generation and _send_safely inside step_once().
+    orig_send_safely = ctrl._send_safely
+
+    def racy_stale_nan(target_js, dt, source, expected_epoch=None):
+        ctrl.stop_playback()
+        r2, _ = ctrl.trigger_action("dance", "p0-2-r2")
+        r2_holder.append(r2)
+        stale_bad = _pose(float("nan"))
+        return orig_send_safely(stale_bad, dt, source=source, expected_epoch=expected_epoch)
+
+    ctrl._send_safely = racy_stale_nan  # type: ignore[method-assign]
+    ctrl.step_once(0.02)
+    assert r2_holder
+    r2 = r2_holder[0]
     assert r2["run_id"] != r1["run_id"]
-
-    # Inject stale frame with NaN under run1's epoch (would trip safety_gate if not gated!)
-    stale_bad = _pose(float("nan"))
-    assert ctrl._send_safely(stale_bad, 0.02, source="transition", expected_epoch=epoch1) is None
     assert sent == []
-    assert ctrl.mode == "transition"
+    assert ctrl.snapshot()["mode"] == "transition"
     assert ctrl.get_run(r1["run_id"])["status"] == "stopped"
     assert ctrl.get_run(r2["run_id"])["status"] == "running"
 
@@ -250,8 +275,6 @@ def test_p0_2_stale_exception_after_stop_retrigger_ignored(tmp_path: Path):
     ctrl.probe_hardware_once()
 
     r1, _ = ctrl.trigger_action("dance", "p0-2-ex-r1")
-    js1, _d, epoch1 = ctrl._update_transition_with_epoch()
-    assert js1 is not None
 
     entered = threading.Event()
     release = threading.Event()
@@ -263,10 +286,7 @@ def test_p0_2_stale_exception_after_stop_retrigger_ignored(tmp_path: Path):
         raise RuntimeError("stale boom")
 
     ctrl.slaves[0].send_joint_states = failing_send
-    t = threading.Thread(
-        target=ctrl._send_safely,
-        kwargs={"target_js": js1, "dt": 0.02, "source": "transition", "expected_epoch": epoch1},
-    )
+    t = threading.Thread(target=ctrl.step_once, args=(0.02,))
     t.start()
     assert entered.wait(timeout=2.0)
 
@@ -278,7 +298,7 @@ def test_p0_2_stale_exception_after_stop_retrigger_ignored(tmp_path: Path):
 
     assert ctrl.get_run(r1["run_id"])["status"] == "stopped"
     assert ctrl.get_run(r2["run_id"])["status"] == "running"
-    assert ctrl.mode == "transition"
+    assert ctrl.snapshot()["mode"] == "transition"
 
 
 # ---------------------------------------------------------------------------
