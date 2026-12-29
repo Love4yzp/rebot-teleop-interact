@@ -43,9 +43,9 @@ def test_builtin_seed_files_metadata_hygiene() -> None:
     assert wave["name"] == "挥手"
     assert wave["default_play_mode"] == "once"
     assert wave["invocation"] == {
-        "phrases": ["挥挥手", "Say Hi"],
-        "objects": [],
-        "start": "",
+        "phrases": ["挥手", "挥挥手", "打招呼", "打个招呼", "say hi", "say hello", "say hi to everyone", "wave", "wave hello"],
+        "objects": ["大家", "向大家", "给大家", "朋友", "机械臂", "机器人", "everyone", "robot"],
+        "start": "马上向大家致意！",
     }
     assert wave["frame_count"] == len(wave["frames"]) == 133
     assert wave["duration_s"] == pytest.approx(wave["frames"][-1]["t"])
@@ -54,9 +54,9 @@ def test_builtin_seed_files_metadata_hygiene() -> None:
     assert dance["name"] == "跳舞"
     assert dance["default_play_mode"] == "once"
     assert dance["invocation"] == {
-        "phrases": ["Dance", "let's dance"],
-        "objects": [],
-        "start": "",
+        "phrases": ["跳舞", "跳个舞", "跳一支舞", "来段舞蹈", "dance", "let's dance", "do a dance", "dance for us"],
+        "objects": ["大家", "给大家", "机械臂", "机器人", "everyone", "robot", "arm"],
+        "start": "好嘞，看我表演！",
     }
     assert dance["frame_count"] == len(dance["frames"]) == 137
     assert dance["duration_s"] == pytest.approx(dance["frames"][-1]["t"])
@@ -82,16 +82,16 @@ def test_fresh_boot_seeds_default_actions_and_exposes_catalog_with_etag(
         by_key = {a["key"]: a for a in actions}
         assert by_key["wave"]["name"] == "挥手"
         assert by_key["wave"]["invocation"] == {
-            "phrases": ["挥挥手", "Say Hi"],
-            "objects": [],
-            "start": "",
+            "phrases": ["挥手", "挥挥手", "打招呼", "打个招呼", "say hi", "say hello", "say hi to everyone", "wave", "wave hello"],
+            "objects": ["大家", "向大家", "给大家", "朋友", "机械臂", "机器人", "everyone", "robot"],
+            "start": "马上向大家致意！",
         }
         assert by_key["wave"]["frame_count"] == 133
         assert by_key["dance"]["name"] == "跳舞"
         assert by_key["dance"]["invocation"] == {
-            "phrases": ["Dance", "let's dance"],
-            "objects": [],
-            "start": "",
+            "phrases": ["跳舞", "跳个舞", "跳一支舞", "来段舞蹈", "dance", "let's dance", "do a dance", "dance for us"],
+            "objects": ["大家", "给大家", "机械臂", "机器人", "everyone", "robot", "arm"],
+            "start": "好嘞，看我表演！",
         }
         assert by_key["dance"]["frame_count"] == 137
 
