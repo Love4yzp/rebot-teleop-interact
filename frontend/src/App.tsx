@@ -75,7 +75,14 @@ function AppInner() {
     setDrawerOpen(true);
   }, []);
   const [recentSavedAction, setRecentSavedAction] = useState<ActionMeta | null>(null);
+  const [inspectedActionId, setInspectedActionId] = useState<string | null>(null);
+  const [inspectFocusSignal, setInspectFocusSignal] = useState(0);
   const [error, setError] = useState<string | null>(null);
+
+  const handleInspectAction = useCallback((action: ActionMeta, focusKey = false) => {
+    setInspectedActionId(action.id);
+    if (focusKey) setInspectFocusSignal((n) => n + 1);
+  }, []);
   const lastModeRef = useRef<string | null>(null);
   const lastExtIdRef = useRef<string | null>(null);
 
@@ -543,10 +550,16 @@ function AppInner() {
               settings={settings}
               externalModes={externalModes}
               selectedIds={selectedIds}
+              inspectedActionId={inspectedActionId}
+              inspectFocusSignal={inspectFocusSignal}
               playDisabled={playDisabled}
               recentSavedAction={recentSavedAction}
               onDismissSaved={() => setRecentSavedAction(null)}
-              onRecordedAction={(a) => setRecentSavedAction(a)}
+              onRecordedAction={(a) => {
+                setRecentSavedAction(a);
+                setInspectedActionId(a.id);
+              }}
+              onInspectAction={handleInspectAction}
               onToggleSelect={toggleSelect}
               onClearSelection={clearSelection}
               onChange={() => void refresh()}
@@ -582,6 +595,10 @@ function AppInner() {
           onClose={() => setPickerOpen(false)}
           onChange={() => void refresh()}
           onToggleAutoPlay={(id) => void handleToggleAutoPlay(id)}
+          onInspectAction={(a, focusKey) => {
+            handleInspectAction(a, focusKey);
+            setPickerOpen(false);
+          }}
         />
       )}
 

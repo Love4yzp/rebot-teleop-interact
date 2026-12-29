@@ -132,99 +132,101 @@ export function JointPanel({
       </button>
 
       <div className="joint-panel__content">
-        <div className="joint-panel__top">
-          <span className="joint-panel__header">{t("joint.header")}</span>
-          <div className="unit-seg" role="group" aria-label={t("joint.unitAria")}>
-            <button
-              type="button"
-              className={`unit-seg__btn${unit === "deg" ? " is-active" : ""}`}
-              onClick={() => setUnit("deg")}
-            >
-              °
-            </button>
-            <button
-              type="button"
-              className={`unit-seg__btn${unit === "rad" ? " is-active" : ""}`}
-              onClick={() => setUnit("rad")}
-            >
-              rad
-            </button>
+        <div className="joint-panel__inner">
+          <div className="joint-panel__top">
+            <span className="joint-panel__header">{t("joint.header")}</span>
+            <div className="unit-seg" role="group" aria-label={t("joint.unitAria")}>
+              <button
+                type="button"
+                className={`unit-seg__btn${unit === "deg" ? " is-active" : ""}`}
+                onClick={() => setUnit("deg")}
+              >
+                °
+              </button>
+              <button
+                type="button"
+                className={`unit-seg__btn${unit === "rad" ? " is-active" : ""}`}
+                onClick={() => setUnit("rad")}
+              >
+                rad
+              </button>
+            </div>
           </div>
-        </div>
 
-        <div className="joint-panel__bars">
-          {JOINTS.map((j) => {
-            const v = js[j.key];
-            const present = typeof v === "number" && isFinite(v);
-            const norm = present ? normalise(v, j.range) : 0;
-            const nearLimit = present && isNearSoftLimit(v, j.range);
+          <div className="joint-panel__bars">
+            {JOINTS.map((j) => {
+              const v = js[j.key];
+              const present = typeof v === "number" && isFinite(v);
+              const norm = present ? normalise(v, j.range) : 0;
+              const nearLimit = present && isNearSoftLimit(v, j.range);
 
-            const mv = mjs?.[j.key];
-            const masterPresent = typeof mv === "number" && isFinite(mv);
-            const masterNorm = masterPresent ? normalise(mv, j.range) : 0;
+              const mv = mjs?.[j.key];
+              const masterPresent = typeof mv === "number" && isFinite(mv);
+              const masterNorm = masterPresent ? normalise(mv, j.range) : 0;
 
-            return (
-              <div className="joint-bar" key={j.key}>
-                <div className="joint-bar__row">
-                  <span className="joint-bar__label">{j.label}</span>
-                  <span
-                    className={`joint-bar__value${nearLimit ? " is-warn" : ""}`}
-                    title={
-                      present
-                        ? t("joint.rangeTitle", {
-                            min: formatVal(j.range[0]),
-                            max: formatVal(j.range[1]),
-                          })
-                        : t("joint.noData")
-                    }
-                  >
-                    {present ? formatVal(v) : "—"}
-                    {nearLimit ? " !" : ""}
-                  </span>
-                </div>
-                <div className="joint-bar__track">
-                  <div
-                    className="joint-bar__fill"
-                    style={{
-                      width: `${norm * 100}%`,
-                      background: !present
-                        ? "var(--text-faint)"
-                        : nearLimit
-                          ? "var(--accent-paused)"
-                          : accent,
-                    }}
-                  />
-                  {j.range[0] < 0 && j.range[1] > 0 && (
-                    <div className="joint-bar__center" />
-                  )}
-                  {masterPresent && mode !== "follow" && mode !== "record" && (
+              return (
+                <div className="joint-bar" key={j.key}>
+                  <div className="joint-bar__row">
+                    <span className="joint-bar__label">{j.label}</span>
+                    <span
+                      className={`joint-bar__value${nearLimit ? " is-warn" : ""}`}
+                      title={
+                        present
+                          ? t("joint.rangeTitle", {
+                              min: formatVal(j.range[0]),
+                              max: formatVal(j.range[1]),
+                            })
+                          : t("joint.noData")
+                      }
+                    >
+                      {present ? formatVal(v) : "—"}
+                      {nearLimit ? " !" : ""}
+                    </span>
+                  </div>
+                  <div className="joint-bar__track">
                     <div
-                      className="joint-bar__ghost"
-                      style={{ left: `calc(${masterNorm * 100}% - 1.5px)` }}
-                      title={t("joint.masterPosTitle", { val: formatVal(mv) })}
+                      className="joint-bar__fill"
+                      style={{
+                        width: `${norm * 100}%`,
+                        background: !present
+                          ? "var(--text-faint)"
+                          : nearLimit
+                            ? "var(--accent-paused)"
+                            : accent,
+                      }}
                     />
-                  )}
+                    {j.range[0] < 0 && j.range[1] > 0 && (
+                      <div className="joint-bar__center" />
+                    )}
+                    {masterPresent && mode !== "follow" && mode !== "record" && (
+                      <div
+                        className="joint-bar__ghost"
+                        style={{ left: `calc(${masterNorm * 100}% - 1.5px)` }}
+                        title={t("joint.masterPosTitle", { val: formatVal(mv) })}
+                      />
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
 
-        <div className="joint-panel__legend">
-          <span>
-            <i style={{ background: accent }} />
-            {t("joint.legendSlave")}
-          </span>
-          {mjs && (
+          <div className="joint-panel__legend">
             <span>
-              <i style={{ background: "var(--accent-idle)" }} />
-              {t("joint.legendMaster")}
+              <i style={{ background: accent }} />
+              {t("joint.legendSlave")}
             </span>
-          )}
-          <span>
-            <i style={{ background: "var(--accent-paused)" }} />
-            {t("joint.legendLimit")}
-          </span>
+            {mjs && (
+              <span>
+                <i style={{ background: "var(--accent-idle)" }} />
+                {t("joint.legendMaster")}
+              </span>
+            )}
+            <span>
+              <i style={{ background: "var(--accent-paused)" }} />
+              {t("joint.legendLimit")}
+            </span>
+          </div>
         </div>
       </div>
     </aside>
