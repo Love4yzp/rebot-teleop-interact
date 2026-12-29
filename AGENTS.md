@@ -89,6 +89,7 @@ Preserve all of these on every change:
 ## Deployment Gotchas
 
 - `deploy/docker-compose.yml` binds `/dev:/dev` for live USB hot-plug and pins `device_cgroup_rules` to char majors `188` (CH340), `166` (CDC ACM), and `170` (CH343). Verify host majors with `ls -l /dev/ttyUSB* /dev/ttyACM*` on a new kernel.
+- **Ubuntu 22.04 / JetPack 6.2 `brltty` CH340 hijack**: `brltty` udev rules claim USB `1a86:7523` (leader arm CH340) and unbind `ch341`, leaving `lsusb -t` showing `Driver=` and no `/dev/ttyUSB*`. Remove it with `sudo apt-get remove --purge -y brltty && sudo udevadm control --reload-rules` (avoid `apt autoremove` on JetPack), then replug or toggle `/sys/bus/usb/devices/<dev>/authorized` `0`→`1` and verify `/dev/ttyUSB*` binds to `ch341`.
 - `deploy/docker-compose.showroom.yml` overrides the base stack for exhibition deployments (`nice -10` + `SYS_NICE`, pinned `SLAVE_PORT`, `MASTER_PORT=none`, `REBOT_REQUIRE_AUTH=1`, boot auto-play disabled).
 - Keep `../frontend/dist` out of docker-compose volume mounts so the host does not mask the Stage-1 image build.
 - Mount FastAPI `StaticFiles` at `/` last in `build_app()` so `/api/*` and `/ws` always take precedence; register `AuthMiddleware` (`backend/auth.py`) after CORS/routes so it wraps every HTTP and WebSocket request outermost.
