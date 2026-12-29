@@ -241,11 +241,6 @@ class PageDiagnostics:
             status = int(m.group(1))
             loc = msg.location or {}
             url = str(loc.get("url") or "")
-            # Pre-existing asset gap: frontend/index.html has no favicon, so Chromium requests
-            # /favicon.ico and receives 404. Only that exact path+status is ignored; all other
-            # 4xx/5xx resource errors still fail the test.
-            if status == 404 and url and urlparse(url).path == "/favicon.ico":
-                return
             if url and (
                 (url, status) in self._approved_responses
                 or self._is_expected_http(url, status, record_response=False)

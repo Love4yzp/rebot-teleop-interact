@@ -273,10 +273,6 @@ def test_invalid_string_env_falls_back_to_safe_default(
     _assert_clamped_or_rejected(monkeypatch, env_key, "not-a-number", attr, lo, hi)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="backend/config.py _env_float/_env_int do not yet reject or clamp NaN/Inf/negative/extreme values for these keys",
-)
 @pytest.mark.parametrize(
     ("env_key", "attr", "raw", "lo", "hi"),
     [
@@ -298,6 +294,10 @@ def test_invalid_string_env_falls_back_to_safe_default(
         ("REBOT_WS_PUSH_HZ", "ws_push_hz", "0", 1, 200),
         ("REBOT_BAUDRATE", "baudrate", "-1", 1, 10_000_000),
         ("REBOT_BAUDRATE", "baudrate", "0", 1, 10_000_000),
+        ("REBOT_FOLLOW_TRANSITION_TIME", "follow_transition_time_s", "nan", 1e-6, 30.0),
+        ("REBOT_FOLLOW_TRANSITION_TIME", "follow_transition_time_s", "-2", 1e-6, 30.0),
+        ("REBOT_AUTO_PLAY_DELAY", "auto_play_delay_s", "inf", 0.0, 300.0),
+        ("REBOT_AUTO_PLAY_DELAY", "auto_play_delay_s", "-5", 0.0, 300.0),
     ],
 )
 def test_unguarded_numeric_env_rejects_or_clamps_dangerous_values(
@@ -309,6 +309,17 @@ def test_unguarded_numeric_env_rejects_or_clamps_dangerous_values(
     hi: float,
 ) -> None:
     _assert_clamped_or_rejected(monkeypatch, env_key, raw, attr, lo, hi)
+
+
+def test_cross_field_config_bounds_hold_under_extreme_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_rebot_env(monkeypatch)
+    monkeypatch.setenv("REBOT_UPDATE_HZ", "20")
+    monkeypatch.setenv("REBOT_WS_PUSH_HZ", "999")
+    monkeypatch.setenv("REBOT_MAX_JOINT_VEL", "0.2")
+    monkeypatch.setenv("REBOT_TRANSITION_MAX_VEL", "2.5")
+    cfg = Config.from_env()
+    assert 1 <= cfg.ws_push_hz <= cfg.update_rate_hz == 20
+    assert 0 < cfg.transition_max_vel_rad_s <= cfg.max_joint_vel_rad_s <= 0.2
 
 
 # ---------------------------------------------------------------------------
