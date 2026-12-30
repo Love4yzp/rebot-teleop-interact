@@ -152,3 +152,90 @@ export function ChevronUpIcon(props: IconProps) {
     </Svg>
   );
 }
+
+/** Brand mark matching Seeed Studio / SenseCraft green palette. */
+export function BrandArmIcon({ size = 24, ...rest }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 32 32"
+      fill="none"
+      aria-hidden="true"
+      className="ic"
+      {...rest}
+    >
+      <rect
+        x="1"
+        y="1"
+        width="30"
+        height="30"
+        rx="8"
+        fill="var(--sc-color-active-bg)"
+        stroke="var(--sc-color-primary)"
+        strokeWidth="1.6"
+      />
+      <rect x="7" y="24" width="18" height="3" rx="1.5" fill="var(--sc-color-primary-dark)" />
+      <path
+        d="M12 24 L10.5 16 L18 9.5 L23 11.5"
+        stroke="var(--sc-color-primary-dark)"
+        strokeWidth="2.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M23 11.5 L26 9.2 M23 11.5 L25.6 14.3"
+        stroke="var(--sc-color-primary-dark)"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <circle cx="12" cy="24" r="2.2" fill="var(--sc-color-primary)" stroke="var(--sc-color-primary-dark)" strokeWidth="1" />
+      <circle cx="10.5" cy="16" r="2.2" fill="var(--sc-color-primary)" stroke="var(--sc-color-primary-dark)" strokeWidth="1" />
+      <circle cx="18" cy="9.5" r="2.2" fill="var(--sc-color-primary)" stroke="var(--sc-color-primary-dark)" strokeWidth="1" />
+    </svg>
+  );
+}
+
+export function TeleopLinkIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M5 12h14" />
+      <path d="M13 6l6 6-6 6" />
+      <circle cx="5" cy="12" r="2" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
+export function MicIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="9" y="2" width="6" height="12" rx="3" />
+      <path d="M5 10a7 7 0 0 0 14 0" />
+      <line x1="12" y1="17" x2="12" y2="22" />
+      <line x1="8" y1="22" x2="16" y2="22" />
+    </Svg>
+  );
+}
+
+export function KeyRouteIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="7.5" cy="15.5" r="4.5" />
+      <path d="M10.8 12.2L20 3" />
+      <path d="M17 6l3 3" />
+      <path d="M14.5 8.5l2.5 2.5" />
+    </Svg>
+  );
+}
+
+export function ArmNodeIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <line x1="5" y1="20" x2="19" y2="20" />
+      <path d="M9 20L7.5 13L14 7.5L18.5 9.5" />
+      <circle cx="9" cy="20" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="7.5" cy="13" r="1.5" fill="currentColor" stroke="none" />
+      <circle cx="14" cy="7.5" r="1.5" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}

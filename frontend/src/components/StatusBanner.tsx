@@ -1,7 +1,7 @@
 import { LangToggle, useI18n } from "../i18n";
 import { MODE_STYLE } from "../modeStyle";
 import type { ActionMeta, StateSnapshot } from "../types";
-import { PlayIcon, SlidersIcon, StopIcon } from "./Icons";
+import { ArmNodeIcon, BrandArmIcon, PlayIcon, SlidersIcon, StopIcon } from "./Icons";
 
 interface Props {
   connected: boolean;
@@ -37,6 +37,7 @@ function HardwarePills({ snapshot }: { snapshot: StateSnapshot | null }) {
         }
       >
         <span className="hw-pill__dot" />
+        <ArmNodeIcon size={12} />
         {t("banner.slave")}
       </span>
       <span
@@ -48,6 +49,7 @@ function HardwarePills({ snapshot }: { snapshot: StateSnapshot | null }) {
         }
       >
         <span className="hw-pill__dot" />
+        <ArmNodeIcon size={12} />
         {t("banner.master")}
       </span>
     </div>
@@ -137,7 +139,10 @@ export function StatusBanner({
     return (
       <header className="cmd-header">
         <div className="cmd-header__left">
-          <span className="brand">rebot-teleop-interact</span>
+          <span className="brand-lockup">
+            <BrandArmIcon size={24} />
+            <span className="brand">rebot-teleop-interact</span>
+          </span>
           <span className="cmd-header__status">
             {connected ? t("banner.syncing") : t("banner.offline")}
           </span>
@@ -242,7 +247,10 @@ export function StatusBanner({
       style={{ "--mode-accent": style.accent } as React.CSSProperties}
     >
       <div className="cmd-header__left">
-        <span className="mode-chip" title={t(style.descriptionKey)}>
+        <span className="brand-lockup" title="rebot-teleop-interact">
+          <BrandArmIcon size={26} />
+        </span>
+        <span className={`mode-chip mode-chip--${style.status}`} title={t(style.descriptionKey)}>
           <span className={`mode-chip__dot${style.pulse ? " is-pulse" : ""}`} />
           <span>{snapshot.recovering ? t("mode.recovering.label") : t(style.labelKey)}</span>
         </span>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import type { ActionMeta, PlayMode, StateSnapshot } from "../types";
+import { ArmVisualizer } from "./ArmVisualizer";
 import { ChevronDownIcon, ChevronUpIcon, PlayIcon, StopIcon, XIcon } from "./Icons";
 import { fmtDur } from "./RecordingRow";
 import { useToast } from "./Toaster";
@@ -413,6 +414,26 @@ export function KeyframeEditor({
             </span>
           </div>
           <p className="kf-card__hint">{t("kf.jogHint")}</p>
+
+          <div className="kf-pose-preview">
+            <ArmVisualizer
+              joints={currentPose}
+              ghostJoints={draftPose}
+              mode={snapshot.mode}
+              slaveConnected={snapshot.slave_connected}
+              size="hero"
+            />
+            <div className="kf-pose-preview__legend" aria-hidden="true">
+              <span>
+                <i className="kf-legend-solid" />
+                {t("kf.colCurrent")}
+              </span>
+              <span>
+                <i className="kf-legend-dashed" />
+                {t("kf.colDraft")}
+              </span>
+            </div>
+          </div>
 
           <div className="kf-axis-list">
             {KEYFRAME_JOINTS.map((j) => {

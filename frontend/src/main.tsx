@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import "@suharvest/ui-kit/tokens.css";
 import App from "./App";
 import "./index.css";
 

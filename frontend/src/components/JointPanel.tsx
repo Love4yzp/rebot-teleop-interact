@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useI18n } from "../i18n";
 import { MODE_STYLE } from "../modeStyle";
 import type { ControllerMode } from "../types";
+import { ArmVisualizer } from "./ArmVisualizer";
 import { ChevronDownIcon, ChevronUpIcon } from "./Icons";
 
 interface Props {
@@ -133,6 +134,15 @@ export function JointPanel({
 
       <div className="joint-panel__content">
         <div className="joint-panel__inner">
+          <div className="joint-panel__viz-wrap">
+            <ArmVisualizer
+              joints={joints}
+              ghostJoints={mjs && mode !== "follow" && mode !== "record" ? mjs : null}
+              mode={mode}
+              slaveConnected={slaveConnected}
+              size="compact"
+            />
+          </div>
           <div className="joint-panel__top">
             <span className="joint-panel__header">{t("joint.header")}</span>
             <div className="unit-seg" role="group" aria-label={t("joint.unitAria")}>
@@ -159,6 +169,7 @@ export function JointPanel({
               const present = typeof v === "number" && isFinite(v);
               const norm = present ? normalise(v, j.range) : 0;
               const nearLimit = present && isNearSoftLimit(v, j.range);
+              const hasUpperLimitWarn = j.range[1] !== 0;
 
               const mv = mjs?.[j.key];
               const masterPresent = typeof mv === "number" && isFinite(mv);
@@ -166,7 +177,7 @@ export function JointPanel({
 
               return (
                 <div
-                  className="joint-bar"
+                  className={`joint-bar${nearLimit ? " is-near-limit" : ""}`}
                   key={j.key}
                   data-testid="joint-row"
                   data-joint={j.key}
@@ -190,6 +201,10 @@ export function JointPanel({
                     </span>
                   </div>
                   <div className="joint-bar__track">
+                    <div className="joint-bar__limit-zone joint-bar__limit-zone--lo" />
+                    {hasUpperLimitWarn && (
+                      <div className="joint-bar__limit-zone joint-bar__limit-zone--hi" />
+                    )}
                     <div
                       className="joint-bar__fill"
                       style={{
@@ -197,7 +212,7 @@ export function JointPanel({
                         background: !present
                           ? "var(--text-faint)"
                           : nearLimit
-                            ? "var(--accent-paused)"
+                            ? "var(--sc-color-warning)"
                             : accent,
                       }}
                     />

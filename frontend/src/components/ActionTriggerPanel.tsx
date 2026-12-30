@@ -3,6 +3,7 @@ import { api, ApiError, type ActionPatchPayload } from "../api";
 import { useI18n } from "../i18n";
 import type { ActionMeta } from "../types";
 import { useConfirm } from "./ConfirmDialog";
+import { KeyRouteIcon, MicIcon, PlayIcon } from "./Icons";
 import { fmtDur } from "./RecordingRow";
 import { normalizeTerm, TagInput, type TagInputHandle } from "./TagInput";
 import { useToast } from "./Toaster";
@@ -458,7 +459,10 @@ export function ActionTriggerPanel({
         {/* Unit 1: External API / Button Key (single-value routing key) */}
         <section className="unit-block">
           <div className="unit-block__head">
-            <span className="unit-block__title">{t("trigger.keySectionTitle")}</span>
+            <span className="unit-block__title">
+              <KeyRouteIcon size={13} />
+              <span>{t("trigger.keySectionTitle")}</span>
+            </span>
             <span className={`unit-status-chip${hasValidKey ? " is-live" : ""}`}>
               <span className="unit-status-chip__dot" />
               {hasValidKey ? t("row.keyStatusReady") : t("row.keyStatusLocal")}
@@ -552,7 +556,10 @@ export function ActionTriggerPanel({
           className={`unit-block${!hasValidKey && phrases.length > 0 ? " unit-block--warn" : ""}`}
         >
           <div className="unit-block__head">
-            <span className="unit-block__title">{t("trigger.voiceSectionTitle")}</span>
+            <span className="unit-block__title">
+              <MicIcon size={13} />
+              <span>{t("trigger.voiceSectionTitle")}</span>
+            </span>
             <span className={`unit-status-chip${hasValidKey && phrases.length > 0 ? " is-live" : ""}`}>
               <span className="unit-status-chip__dot" />
               {hasValidKey && phrases.length > 0
@@ -683,9 +690,12 @@ export function ActionTriggerPanel({
                 ))}
               </div>
               <div className="trigger-preview__tts">
-                {startValue.trim()
-                  ? t("trigger.previewSpeak", { text: startValue.trim() })
-                  : t("trigger.previewSilent")}
+                <PlayIcon size={10} />
+                <span>
+                  {startValue.trim()
+                    ? t("trigger.previewSpeak", { text: startValue.trim() })
+                    : t("trigger.previewSilent")}
+                </span>
               </div>
             </div>
           )}

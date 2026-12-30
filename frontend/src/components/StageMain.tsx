@@ -9,15 +9,20 @@ import type {
   StateSnapshot,
 } from "../types";
 import { useConfirm } from "./ConfirmDialog";
+import { ArmVisualizer } from "./ArmVisualizer";
 import {
+  AlertIcon,
+  ArmNodeIcon,
   CheckIcon,
   ExternalLinkIcon,
   LoopIcon,
   PlayIcon,
   RecordIcon,
   SearchIcon,
+  ShieldIcon,
   SlidersIcon,
   StopIcon,
+  TeleopLinkIcon,
   XIcon,
 } from "./Icons";
 import { computeMaxMasterDelta } from "./JointPanel";
@@ -139,70 +144,89 @@ export function StageMain({
   if (snapshot.mode === "record") {
     return (
       <div className="stage-panel stage-panel--center">
-        <div className="mode-indicator">
-          <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-rec)" }}>
-            {t("record.title")}
+        <div className="focus-card focus-card--danger">
+          <div className="mode-indicator">
+            <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-rec)" }}>
+              {t("record.title")}
+            </div>
+            <div className="mode-indicator__subtitle">{t("record.subtitle")}</div>
           </div>
-          <div className="mode-indicator__subtitle">{t("record.subtitle")}</div>
-        </div>
-        <div className="big-stat">
-          <div className="big-stat__main" style={{ color: "var(--accent-rec)" }}>
-            {elapsed.toFixed(1)}
-            <span className="big-stat__unit">s</span>
+
+          <div className="focus-visual-row">
+            <ArmVisualizer
+              joints={snapshot.joint_states}
+              mode={snapshot.mode}
+              slaveConnected={snapshot.slave_connected}
+              size="hero"
+            />
+            <div className="big-stat">
+              <div className="rec-wave" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+                <span />
+                <span />
+              </div>
+              <div className="big-stat__main" style={{ color: "var(--accent-rec)" }}>
+                {elapsed.toFixed(1)}
+                <span className="big-stat__unit">s</span>
+              </div>
+              <div className="big-stat__sub">
+                {t("common.frames", { count: snapshot.recording_frames ?? 0 })}
+              </div>
+            </div>
           </div>
-          <div className="big-stat__sub">
-            {t("common.frames", { count: snapshot.recording_frames ?? 0 })}
+
+          <div className="focus-actions">
+            <button
+              type="button"
+              className="btn btn--danger btn--lg"
+              aria-label={t("record.stopAria")}
+              onClick={async () => {
+                try {
+                  const a = await api.stopRecord();
+                  toast.push(
+                    "ok",
+                    t("record.savedToast", {
+                      name: a.name,
+                      frames: a.frame_count,
+                      duration: a.duration_s.toFixed(1),
+                    }),
+                  );
+                  onRecordedAction(a);
+                  onChange();
+                } catch (e) {
+                  toast.push(
+                    "err",
+                    t("record.stopFailed", { err: e instanceof Error ? e.message : String(e) }),
+                  );
+                }
+              }}
+            >
+              <StopIcon size={14} />
+              <span>{t("record.stopAndSave")}</span>
+              <kbd className="kbd">SPACE / R</kbd>
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost btn--lg"
+              onClick={async () => {
+                try {
+                  await api.discardRecord();
+                  toast.push("info", t("record.discardedToast"));
+                  onChange();
+                } catch (e) {
+                  toast.push(
+                    "err",
+                    t("record.discardFailed", { err: e instanceof Error ? e.message : String(e) }),
+                  );
+                }
+              }}
+            >
+              <XIcon size={14} />
+              <span>{t("record.discard")}</span>
+            </button>
           </div>
-        </div>
-        <div className="focus-actions">
-          <button
-            type="button"
-            className="btn btn--danger btn--lg"
-            aria-label={t("record.stopAria")}
-            onClick={async () => {
-              try {
-                const a = await api.stopRecord();
-                toast.push(
-                  "ok",
-                  t("record.savedToast", {
-                    name: a.name,
-                    frames: a.frame_count,
-                    duration: a.duration_s.toFixed(1),
-                  }),
-                );
-                onRecordedAction(a);
-                onChange();
-              } catch (e) {
-                toast.push(
-                  "err",
-                  t("record.stopFailed", { err: e instanceof Error ? e.message : String(e) }),
-                );
-              }
-            }}
-          >
-            <StopIcon size={14} />
-            <span>{t("record.stopAndSave")}</span>
-            <kbd className="kbd">SPACE / R</kbd>
-          </button>
-          <button
-            type="button"
-            className="btn btn--ghost btn--lg"
-            onClick={async () => {
-              try {
-                await api.discardRecord();
-                toast.push("info", t("record.discardedToast"));
-                onChange();
-              } catch (e) {
-                toast.push(
-                  "err",
-                  t("record.discardFailed", { err: e instanceof Error ? e.message : String(e) }),
-                );
-              }
-            }}
-          >
-            <XIcon size={14} />
-            <span>{t("record.discard")}</span>
-          </button>
         </div>
       </div>
     );
@@ -238,37 +262,49 @@ export function StageMain({
 
     return (
       <div className="stage-panel stage-panel--center">
-        <div className="mode-indicator">
-          <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-trans)" }}>
-            {title}
+        <div className="focus-card focus-card--warning">
+          <div className="mode-indicator">
+            <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-trans)" }}>
+              {title}
+            </div>
+            <div className="mode-indicator__subtitle">{sub}</div>
           </div>
-          <div className="mode-indicator__subtitle">{sub}</div>
-        </div>
-        <div className="progress-wrap">
-          <div className="progress-bar progress-bar--trans">
-            <div
-              className="progress-bar__fill progress-bar__fill--trans"
-              style={{ width: `${Math.round(progress * 100)}%` }}
-            />
+
+          <ArmVisualizer
+            joints={snapshot.joint_states}
+            ghostJoints={snapshot.master_connected ? snapshot.master_joint_states : null}
+            mode={snapshot.mode}
+            slaveConnected={snapshot.slave_connected}
+            size="hero"
+          />
+
+          <div className="progress-wrap">
+            <div className="progress-bar progress-bar--trans">
+              <div
+                className="progress-bar__fill progress-bar__fill--trans"
+                style={{ width: `${Math.round(progress * 100)}%` }}
+              />
+            </div>
+            <div className="progress-pct">{Math.round(progress * 100)}%</div>
           </div>
-          <div className="progress-pct">{Math.round(progress * 100)}%</div>
+
+          <button
+            type="button"
+            className="btn btn--ghost btn--lg"
+            aria-label={t("common.cancel")}
+            onClick={async () => {
+              try {
+                await api.standby();
+                toast.push("info", t("trans.cancelledToast"));
+              } catch (e) {
+                toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
+              }
+            }}
+          >
+            <StopIcon size={14} />
+            <span>{t("trans.cancelAndStandby")}</span>
+          </button>
         </div>
-        <button
-          type="button"
-          className="btn btn--ghost btn--lg"
-          aria-label={t("common.cancel")}
-          onClick={async () => {
-            try {
-              await api.standby();
-              toast.push("info", t("trans.cancelledToast"));
-            } catch (e) {
-              toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
-            }
-          }}
-        >
-          <StopIcon size={14} />
-          <span>{t("trans.cancelAndStandby")}</span>
-        </button>
       </div>
     );
   }
@@ -284,113 +320,135 @@ export function StageMain({
     const qLen = queueIds.length;
     const qIdx = snapshot.active_queue_index;
 
+    const ringRadius = 56;
+    const ringCirc = 2 * Math.PI * ringRadius;
+    const ringOffset = ringCirc * (1 - progress);
+
     const quickSwitchActions = actions
       .filter((a) => a.id !== snapshot.active_action_id)
       .slice(0, 4);
 
     return (
       <div className="stage-panel stage-panel--center">
-        {qLen > 1 && (
-          <div data-testid="queue-stepper" className="queue-stepper" aria-label={t("play.queueStepperAria")}>
-            {queueIds.map((id, i) => {
-              const item = actions.find((a) => a.id === id);
-              const stateCls =
-                i < qIdx ? " is-done" : i === qIdx ? " is-current" : "";
-              return (
-                <span key={`${id}-${i}`} className="queue-stepper__node">
-                  <span className={`queue-step${stateCls}`}>
-                    {i < qIdx && <CheckIcon size={12} />}
-                    <span>
-                      {i + 1}. {item?.name ?? id}
+        <div className="focus-card focus-card--info">
+          {qLen > 1 && (
+            <div data-testid="queue-stepper" className="queue-stepper" aria-label={t("play.queueStepperAria")}>
+              {queueIds.map((id, i) => {
+                const item = actions.find((a) => a.id === id);
+                const stateCls =
+                  i < qIdx ? " is-done" : i === qIdx ? " is-current" : "";
+                return (
+                  <span key={`${id}-${i}`} className="queue-stepper__node">
+                    <span className={`queue-step${stateCls}`}>
+                      {i < qIdx && <CheckIcon size={12} />}
+                      <span>
+                        {i + 1}. {item?.name ?? id}
+                      </span>
                     </span>
+                    {i < qLen - 1 && <span className="queue-stepper__arrow">→</span>}
                   </span>
-                  {i < qLen - 1 && <span className="queue-stepper__arrow">→</span>}
-                </span>
-              );
-            })}
-          </div>
-        )}
+                );
+              })}
+            </div>
+          )}
 
-        <div className="mode-indicator">
-          <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-play)" }}>
-            {snapshot.safety_enabled ? t("play.titleSafe") : t("play.titleUnsafe")}
-          </div>
-          <div className="mode-indicator__subtitle">
-            {action?.name ?? snapshot.active_action_id ?? "—"}
-            {qLen > 1 ? t("trans.queueSegment", { current: qIdx + 1, total: qLen }) : ""}
-            {!snapshot.master_connected ? t("play.slaveOnlyTag") : ""}
-          </div>
-        </div>
-
-        <div className="big-stat">
-          <div className="big-stat__line">
-            <span className="big-stat__main" style={{ color: "var(--accent-play)" }}>
-              {e.toFixed(1)}
-              <span className="big-stat__unit">s</span>
-            </span>
-            <span className="big-stat__denom">/ {dur.toFixed(1)}s</span>
-            {isLoop && (
-              <span data-testid="loop-badge" className="loop-badge">
-                <LoopIcon size={12} />
-                <span>
-                  {loopCount > 0 ? t("play.loopCycle", { count: loopCount }) : t("play.looping")}
-                </span>
-              </span>
-            )}
-          </div>
-        </div>
-
-        <div className="progress-bar">
-          <div className="progress-bar__fill" style={{ width: `${progress * 100}%` }} />
-        </div>
-
-        <button
-          type="button"
-          className="btn btn--danger-outline btn--lg"
-          aria-label={t("play.stopAria")}
-          onClick={async () => {
-            try {
-              await api.stopPlay();
-              toast.push("info", t("play.stoppedToast"));
-            } catch (e) {
-              toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
-            }
-          }}
-        >
-          <StopIcon size={14} />
-          <span>{t("play.stopAndStandby")}</span>
-          <kbd className="kbd">SPACE</kbd>
-        </button>
-
-        {quickSwitchActions.length > 0 && (
-          <div className="quick-switch">
-            <span className="quick-switch__label">{t("play.quickSwitch")}</span>
-            <div className="quick-switch__btns">
-              {quickSwitchActions.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className="btn btn--ghost btn--sm"
-                  onClick={async () => {
-                    try {
-                      await api.play(a.id, snapshot.active_play_mode ?? "once");
-                      toast.push("ok", t("play.switchedToast", { name: a.name }));
-                    } catch (err) {
-                      toast.push(
-                        "err",
-                        t("play.switchFailed", {
-                          err: err instanceof Error ? err.message : String(err),
-                        }),
-                      );
-                    }
-                  }}
-                >
-                  {a.name}
-                </button>
-              ))}
+          <div className="mode-indicator">
+            <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-play)" }}>
+              {snapshot.safety_enabled ? t("play.titleSafe") : t("play.titleUnsafe")}
+            </div>
+            <div className="mode-indicator__subtitle">
+              {action?.name ?? snapshot.active_action_id ?? "—"}
+              {qLen > 1 ? t("trans.queueSegment", { current: qIdx + 1, total: qLen }) : ""}
+              {!snapshot.master_connected ? t("play.slaveOnlyTag") : ""}
             </div>
           </div>
-        )}
+
+          <div className="focus-visual-row">
+            <ArmVisualizer
+              joints={snapshot.joint_states}
+              mode={snapshot.mode}
+              slaveConnected={snapshot.slave_connected}
+              size="hero"
+            />
+            <div className="play-ring-wrap">
+              <svg className="play-ring" viewBox="0 0 132 132" aria-hidden="true">
+                <circle className="play-ring__track" cx="66" cy="66" r={ringRadius} />
+                <circle
+                  className="play-ring__fill"
+                  cx="66"
+                  cy="66"
+                  r={ringRadius}
+                  strokeDasharray={ringCirc}
+                  strokeDashoffset={ringOffset}
+                />
+              </svg>
+              <div className="play-ring__center">
+                <div className="big-stat__main big-stat__main--ring" style={{ color: "var(--accent-play)" }}>
+                  {e.toFixed(1)}
+                  <span className="big-stat__unit">s</span>
+                </div>
+                <div className="big-stat__denom">/ {dur.toFixed(1)}s</div>
+              </div>
+            </div>
+          </div>
+
+          {isLoop && (
+            <span data-testid="loop-badge" className="loop-badge">
+              <LoopIcon size={12} />
+              <span>
+                {loopCount > 0 ? t("play.loopCycle", { count: loopCount }) : t("play.looping")}
+              </span>
+            </span>
+          )}
+
+          <button
+            type="button"
+            className="btn btn--danger-outline btn--lg"
+            aria-label={t("play.stopAria")}
+            onClick={async () => {
+              try {
+                await api.stopPlay();
+                toast.push("info", t("play.stoppedToast"));
+              } catch (e) {
+                toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
+              }
+            }}
+          >
+            <StopIcon size={14} />
+            <span>{t("play.stopAndStandby")}</span>
+            <kbd className="kbd">SPACE</kbd>
+          </button>
+
+          {quickSwitchActions.length > 0 && (
+            <div className="quick-switch">
+              <span className="quick-switch__label">{t("play.quickSwitch")}</span>
+              <div className="quick-switch__btns">
+                {quickSwitchActions.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    onClick={async () => {
+                      try {
+                        await api.play(a.id, snapshot.active_play_mode ?? "once");
+                        toast.push("ok", t("play.switchedToast", { name: a.name }));
+                      } catch (err) {
+                        toast.push(
+                          "err",
+                          t("play.switchFailed", {
+                            err: err instanceof Error ? err.message : String(err),
+                          }),
+                        );
+                      }
+                    }}
+                  >
+                    {a.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -402,7 +460,10 @@ export function StageMain({
 
     return (
       <div className="stage-panel stage-panel--center">
-        <div className="paused-stage">
+        <div className="focus-card focus-card--danger paused-stage">
+          <div className="focus-emblem focus-emblem--danger" aria-hidden="true">
+            {recovering ? <ShieldIcon size={24} /> : <AlertIcon size={24} />}
+          </div>
           <div className="paused-stage__title">
             {recovering ? t("paused.recoveringTitle") : t("paused.title")}
           </div>
@@ -518,7 +579,21 @@ export function StageMain({
     const activeName = snapshot.active_external_mode_name ?? activeExt?.name ?? activeExtId ?? "";
     return (
       <div className="stage-panel stage-panel--center">
-        <div className="paused-stage">
+        <div className="focus-card focus-card--released paused-stage">
+          <div className="handoff-diagram" aria-hidden="true">
+            <span className="handoff-node handoff-node--idle">
+              <ArmNodeIcon size={15} />
+              <span>reBot</span>
+            </span>
+            <span className="handoff-arrow">
+              <span className="handoff-arrow__line" />
+              <span className="handoff-arrow__tag mono">USB</span>
+            </span>
+            <span className="handoff-node handoff-node--active">
+              <ExternalLinkIcon size={14} />
+              <span>{activeName || "External"}</span>
+            </span>
+          </div>
           <div className="paused-stage__title" style={{ color: "var(--accent-released)" }}>
             {activeExtId
               ? t("released.externalTitle", { name: activeName })
@@ -688,34 +763,43 @@ export function StageMain({
   const returnPct = Math.round((snapshot.transition_progress ?? 0) * 100);
   return (
     <div className="stage-panel stage-panel--center">
-      <div className="mode-indicator">
-        <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-return)" }}>
-          {t("return.title")}
+      <div className="focus-card focus-card--warning">
+        <div className="mode-indicator">
+          <div data-testid="mode-title" className="mode-indicator__title" style={{ color: "var(--accent-trans)" }}>
+            {t("return.title")}
+          </div>
+          <div className="mode-indicator__subtitle">{t("return.subtitle")}</div>
         </div>
-        <div className="mode-indicator__subtitle">{t("return.subtitle")}</div>
-      </div>
-      <div className="progress-wrap">
-        <div className="progress-bar">
-          <div className="progress-bar__fill" style={{ width: `${returnPct}%` }} />
+        <ArmVisualizer
+          joints={snapshot.joint_states}
+          ghostJoints={snapshot.master_connected ? snapshot.master_joint_states : null}
+          mode={snapshot.mode}
+          slaveConnected={snapshot.slave_connected}
+          size="hero"
+        />
+        <div className="progress-wrap">
+          <div className="progress-bar progress-bar--trans">
+            <div className="progress-bar__fill progress-bar__fill--trans" style={{ width: `${returnPct}%` }} />
+          </div>
+          <div className="progress-pct">{returnPct}%</div>
         </div>
-        <div className="progress-pct">{returnPct}%</div>
+        <button
+          type="button"
+          className="btn btn--ghost btn--lg"
+          aria-label={t("play.stopAndStandby")}
+          onClick={async () => {
+            try {
+              await api.standby();
+              toast.push("info", t("return.standbyToast"));
+            } catch (e) {
+              toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
+            }
+          }}
+        >
+          <StopIcon size={14} />
+          <span>{t("play.stopAndStandby")}</span>
+        </button>
       </div>
-      <button
-        type="button"
-        className="btn btn--ghost btn--lg"
-        aria-label={t("play.stopAndStandby")}
-        onClick={async () => {
-          try {
-            await api.standby();
-            toast.push("info", t("return.standbyToast"));
-          } catch (e) {
-            toast.push("err", `${e instanceof Error ? e.message : String(e)}`);
-          }
-        }}
-      >
-        <StopIcon size={14} />
-        <span>{t("play.stopAndStandby")}</span>
-      </button>
     </div>
   );
 }
@@ -874,6 +958,11 @@ function WorkspaceStage({
     }
   }
 
+  const maxVisibleDuration = useMemo(
+    () => visibleActions.reduce((m, a) => Math.max(m, a.duration_s || 0), 0),
+    [visibleActions],
+  );
+
   const liveSaved = recentSavedAction
     ? actions.find((a) => a.id === recentSavedAction.id) ?? recentSavedAction
     : null;
@@ -888,14 +977,13 @@ function WorkspaceStage({
             <div className="control-strip__title-group">
               <span className="control-strip__title">{t("workspace.modeCardTitle")}</span>
               <span
-                className="control-strip__badge"
-                style={{
-                  color: isFollow
-                    ? "var(--accent-idle)"
+                className={`control-strip__badge sc-status-badge ${
+                  isFollow || canTeleop
+                    ? "sc-status-normal"
                     : isOffline
-                      ? "var(--accent-return)"
-                      : "var(--accent-standby)",
-                }}
+                      ? "sc-status-disabled"
+                      : "sc-status-normal"
+                }`}
               >
                 {isFollow
                   ? t("workspace.badgeFollow")
@@ -919,6 +1007,43 @@ function WorkspaceStage({
             )}
           </div>
 
+          {/* Visual hardware signal-flow topology: lets layout explain what modes are unlocked */}
+          <div className="topo-strip" aria-hidden="true">
+            <div className={`topo-node${snapshot.master_connected ? " is-on" : " is-off"}`}>
+              <span className="topo-node__dot" />
+              <ArmNodeIcon size={14} />
+              <span className="topo-node__label">{t("banner.master")}</span>
+              <span className="topo-node__state mono">
+                {snapshot.master_connected ? t("drawer.online") : t("foot.offline")}
+              </span>
+            </div>
+            <div className={`topo-bridge${isFollow ? " is-live" : canTeleop ? " is-ready" : ""}`}>
+              <span className="topo-bridge__line" />
+              <span className="topo-bridge__pill mono">
+                {isFollow
+                  ? "30 Hz"
+                  : masterDelta
+                    ? `Δ${masterDelta.deltaDeg.toFixed(0)}°`
+                    : canTeleop
+                      ? "READY"
+                      : "—"}
+              </span>
+              <span className="topo-bridge__line" />
+            </div>
+            <div className={`topo-node${snapshot.slave_connected ? " is-on" : " is-off"}`}>
+              <span className="topo-node__dot" />
+              <ArmNodeIcon size={14} />
+              <span className="topo-node__label">{t("banner.slave")}</span>
+              <span className="topo-node__state mono">
+                {snapshot.slave_connected
+                  ? snapshot.slave_torque_enabled
+                    ? t("drawer.torqueOn")
+                    : t("drawer.torqueOff")
+                  : t("foot.offline")}
+              </span>
+            </div>
+          </div>
+
           <div className="control-strip__grid">
             <button
               type="button"
@@ -934,6 +1059,7 @@ function WorkspaceStage({
               }
             >
               <span className="cta-btn__inner">
+                <TeleopLinkIcon size={14} />
                 <span>{isFollow ? t("workspace.exitTeleop") : t("workspace.startTeleop")}</span>
                 {canTeleop && <kbd className="kbd">T</kbd>}
               </span>
@@ -1268,6 +1394,7 @@ function WorkspaceStage({
                     onToggleSelect={onToggleSelect}
                     isAutoPlay={settings.auto_play_action_ids.includes(a.id)}
                     onToggleAutoPlay={onToggleAutoPlay}
+                    maxDuration={maxVisibleDuration}
                     onInspect={onInspectAction}
                     onChange={onChange}
                   />

@@ -12,6 +12,7 @@ import { StageMain } from "./components/StageMain";
 import { StatusFoot } from "./components/StatusFoot";
 import { ActionPicker } from "./components/ActionPicker";
 import { DeviceDrawer, type DrawerTab } from "./components/DeviceDrawer";
+import { BrandArmIcon } from "./components/Icons";
 
 const DEFAULT_OPEN_AUTH: AuthStatus = {
   auth_mode: "open",
@@ -409,10 +410,13 @@ function AppInner() {
   return (
     <>
       {needsSetup && (
-        <div className="conn-overlay">
+        <div className="conn-overlay conn-overlay--auth">
           <form className="conn-card login-form" onSubmit={(e) => void handleSetup(e)}>
             <div className="login-form__head">
-              <span className="brand">rebot-teleop-interact</span>
+              <span className="brand-lockup">
+                <BrandArmIcon size={24} />
+                <span className="brand">rebot-teleop-interact</span>
+              </span>
               <LangToggle />
             </div>
             <div className="conn-card__title">{t("setup.title")}</div>
@@ -453,10 +457,13 @@ function AppInner() {
       )}
 
       {needsLogin && (
-        <div className="conn-overlay">
+        <div className="conn-overlay conn-overlay--auth">
           <form data-testid="login-form" className="conn-card login-form" onSubmit={(e) => void handleLogin(e)}>
             <div className="login-form__head">
-              <span className="brand">rebot-teleop-interact</span>
+              <span className="brand-lockup">
+                <BrandArmIcon size={24} />
+                <span className="brand">rebot-teleop-interact</span>
+              </span>
               <LangToggle />
             </div>
             <div className="conn-card__title">

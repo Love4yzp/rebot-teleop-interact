@@ -26,10 +26,10 @@ export function useToast() {
 }
 
 const COLOR: Record<ToastKind, string> = {
-  info: "var(--accent-return)",
-  ok: "var(--accent-idle)",
-  warn: "var(--accent-trans)",
-  err: "var(--accent-rec)",
+  info: "var(--sc-color-info)",
+  ok: "var(--sc-color-primary-dark)",
+  warn: "var(--sc-color-warning)",
+  err: "var(--sc-color-error)",
 };
 
 export function ToastProvider({ children }: { children: ReactNode }) {
