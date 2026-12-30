@@ -25,6 +25,8 @@ interface Props {
   /** Boot auto-play badge/toggle. */
   isAutoPlay?: boolean;
   onToggleAutoPlay?: (id: string) => void;
+  /** Optional max duration across visible actions to render relative duration bar. */
+  maxDuration?: number;
   /** Called when user clicks the row or chooses "Configure Trigger" to open it in the Inspector. */
   onInspect?: (action: ActionMeta, focusKey?: boolean) => void;
   /** Called after a successful rename or delete so parent can refresh list. */
@@ -70,6 +72,7 @@ export function RecordingRow({
   onToggleSelect,
   isAutoPlay = false,
   onToggleAutoPlay,
+  maxDuration,
   onInspect,
   onChange,
   onPlayed,
@@ -183,6 +186,10 @@ export function RecordingRow({
 
   const timeTag = fmtCreatedAt(action.created_at, t("common.today"));
   const phrases = action.invocation?.phrases ?? [];
+  const durPct =
+    maxDuration && maxDuration > 0
+      ? Math.max(8, Math.min(100, Math.round((action.duration_s / maxDuration) * 100)))
+      : null;
 
   return (
     <div
@@ -268,8 +275,15 @@ export function RecordingRow({
         )}
 
         <div className="rec-row__meta">
-          {fmtDur(action.duration_s)} · {t("common.frames", { count: action.frame_count })}
-          {timeTag ? ` · ${timeTag}` : ""}
+          {durPct != null && (
+            <span className="rec-row__dur-meter" aria-hidden="true">
+              <span className="rec-row__dur-fill" style={{ width: `${durPct}%` }} />
+            </span>
+          )}
+          <span>
+            {fmtDur(action.duration_s)} · {t("common.frames", { count: action.frame_count })}
+            {timeTag ? ` · ${timeTag}` : ""}
+          </span>
         </div>
       </div>
 
